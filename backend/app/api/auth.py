@@ -6,10 +6,19 @@ from fastapi import APIRouter, HTTPException, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
-from ..core.auth import PasswordPolicyError, hash_password, validate_password_policy, verify_password
+from ..core.auth import AuthBusyError, PasswordPolicyError, hash_password, validate_password_policy, verify_password
 from ..core.http import is_https
 from ..db.store import now
-from .deps import SESSION_COOKIE, AuthSession, Ctx, ip_of
+from .deps import (
+    SESSION_COOKIE,
+    SESSION_COOKIE_SECURE,
+    AuthSession,
+    Ctx,
+    authenticated_session,
+    clear_session_cookies,
+    ip_of,
+    session_token,
+)
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -55,8 +64,9 @@ def _client_hint(request: Request) -> str:
 def _set_cookie(response: Response, request: Request, ctx: Ctx, token: str) -> None:
     mode = ctx.settings.cookie_secure
     secure = mode == "true" or (mode == "auto" and is_https(request, ctx.settings.trusted_proxies))
+    clear_session_cookies(response)
     response.set_cookie(
-        SESSION_COOKIE,
+        SESSION_COOKIE_SECURE if secure else SESSION_COOKIE,
         token,
         max_age=ctx.settings.session_absolute_hours * 3600,
         httponly=True,
@@ -66,8 +76,9 @@ def _set_cookie(response: Response, request: Request, ctx: Ctx, token: str) -> N
     )
 
 
-def _throttled(ctx: Ctx, ip: str) -> None:
-    wait = ctx.throttle.retry_after(ip)
+def begin_attempt(ctx: Ctx, ip: str) -> None:
+    """Count a password/setup-code attempt up front, or reject it with 429."""
+    wait = ctx.throttle.begin(ip)
     if wait:
         raise HTTPException(
             status.HTTP_429_TOO_MANY_REQUESTS,
@@ -76,14 +87,27 @@ def _throttled(ctx: Ctx, ip: str) -> None:
         )
 
 
+async def check_password(password_hash: str | None, password: str) -> bool:
+    try:
+        return await run_in_threadpool(verify_password, password_hash, password)
+    except AuthBusyError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Server ausgelastet. Bitte gleich erneut versuchen.") from exc
+
+
+async def make_hash(password: str) -> str:
+    try:
+        return await run_in_threadpool(hash_password, password)
+    except AuthBusyError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Server ausgelastet. Bitte gleich erneut versuchen.") from exc
+
+
 @router.get("/state")
 def state(request: Request, ctx: Ctx) -> dict[str, object]:
-    session = ctx.sessions.validate(request.cookies.get(SESSION_COOKIE))
+    # The CSRF token is only ever handed out by setup/login, never here.
     return {
         "has_user": ctx.has_user,
-        "authenticated": session is not None,
+        "authenticated": authenticated_session(request, ctx) is not None,
         "onboarding_complete": ctx.onboarding_complete,
-        "csrf_token": session.csrf_token if session else None,
         "demo": ctx.settings.demo_mode,
     }
 
@@ -91,18 +115,18 @@ def state(request: Request, ctx: Ctx) -> dict[str, object]:
 @router.post("/setup")
 async def setup(body: SetupBody, request: Request, response: Response, ctx: Ctx) -> dict[str, str]:
     ip = ip_of(request, ctx)
-    _throttled(ctx, ip)
     if ctx.has_user:
         raise HTTPException(status.HTTP_409_CONFLICT, "Die Einrichtung ist bereits abgeschlossen.")
+    begin_attempt(ctx, ip)
     if not ctx.setup_code.matches(body.setup_code):
-        ctx.throttle.failure(ip)
+        ctx.throttle.fail(ip)
         ctx.store.audit("setup.code_rejected")
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Der Setup-Code ist falsch. Du findest ihn im Container-Log.")
     try:
         validate_password_policy(body.password)
     except PasswordPolicyError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    pw_hash = await run_in_threadpool(hash_password, body.password)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    pw_hash = await make_hash(body.password)
     ts = now()
     with ctx.db.tx() as c:
         if c.execute("SELECT 1 FROM app_user WHERE id = 1").fetchone():
@@ -121,15 +145,14 @@ async def setup(body: SetupBody, request: Request, response: Response, ctx: Ctx)
 @router.post("/login")
 async def login(body: LoginBody, request: Request, response: Response, ctx: Ctx) -> dict[str, str]:
     ip = ip_of(request, ctx)
-    _throttled(ctx, ip)
+    begin_attempt(ctx, ip)
     row = ctx.db.conn().execute("SELECT password_hash FROM app_user WHERE id = 1").fetchone()
-    ok = await run_in_threadpool(verify_password, row["password_hash"] if row else None, body.password)
-    if not ok:
-        ctx.throttle.failure(ip)
+    if not await check_password(row["password_hash"] if row else None, body.password):
+        ctx.throttle.fail(ip)
         ctx.store.audit("auth.login_failed")
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Passwort ist falsch.")
     ctx.throttle.success(ip)
-    old = request.cookies.get(SESSION_COOKIE)
+    old = session_token(request)
     if old:
         ctx.sessions.revoke(old)  # session fixation defence
     token, csrf = ctx.sessions.create(_client_hint(request))
@@ -141,7 +164,7 @@ async def login(body: LoginBody, request: Request, response: Response, ctx: Ctx)
 @router.post("/logout")
 def logout(request: Request, response: Response, ctx: Ctx, session: AuthSession) -> dict[str, bool]:
     ctx.sessions.revoke_hash(session.token_hash)
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    clear_session_cookies(response)
     ctx.store.audit("auth.logout")
     return {"ok": True}
 
@@ -149,17 +172,18 @@ def logout(request: Request, response: Response, ctx: Ctx, session: AuthSession)
 @router.post("/password")
 async def change_password(body: PasswordBody, request: Request, ctx: Ctx, session: AuthSession) -> dict[str, bool]:
     ip = ip_of(request, ctx)
-    _throttled(ctx, ip)
+    begin_attempt(ctx, ip)
     row = ctx.db.conn().execute("SELECT password_hash FROM app_user WHERE id = 1").fetchone()
-    if not await run_in_threadpool(verify_password, row["password_hash"] if row else None, body.current_password):
-        ctx.throttle.failure(ip)
+    if not await check_password(row["password_hash"] if row else None, body.current_password):
+        ctx.throttle.fail(ip)
         ctx.store.audit("auth.password_change_failed")
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Das aktuelle Passwort ist falsch.")
+    ctx.throttle.success(ip)
     try:
         validate_password_policy(body.new_password)
     except PasswordPolicyError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
-    pw_hash = await run_in_threadpool(hash_password, body.new_password)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    pw_hash = await make_hash(body.new_password)
     with ctx.db.tx() as c:
         c.execute("UPDATE app_user SET password_hash = ?, password_changed_at = ? WHERE id = 1", (pw_hash, now()))
     ctx.sessions.revoke_all(except_hash=session.token_hash)

@@ -15,7 +15,6 @@ The exact payload can be previewed by the user before anything is sent.
 from __future__ import annotations
 
 import json
-import re
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -197,11 +196,12 @@ class CoachService:
 
     @staticmethod
     def parse_brief(raw: str) -> dict[str, Any]:
-        match = re.search(r"\{.*\}", raw, re.DOTALL)
-        if not match:
+        # find/rfind instead of a greedy regex: linear time on any input.
+        start, end = raw.find("{"), raw.rfind("}")
+        if start < 0 or end <= start:
             raise IntegrationError("Das Modell lieferte kein gültiges Briefing.")
         try:
-            data = json.loads(match.group(0))
+            data = json.loads(raw[start : end + 1])
         except ValueError as exc:
             raise IntegrationError("Das Modell lieferte kein gültiges Briefing.") from exc
         if not isinstance(data, dict):

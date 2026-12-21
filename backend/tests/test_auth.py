@@ -18,14 +18,14 @@ from .conftest import PASSWORD, SETUP_CODE, do_setup
 PUBLIC_POST = {"/api/auth/setup", "/api/auth/login"}
 
 
-def _state(client: TestClient) -> dict[str, object]:
-    data: dict[str, object] = client.get("/api/auth/state").json()
+def _state(client: TestClient, headers: dict[str, str] | None = None) -> dict[str, object]:
+    data: dict[str, object] = client.get("/api/auth/state", headers=headers or {}).json()
     return data
 
 
 def test_fresh_instance_state(client: TestClient) -> None:
     st = _state(client)
-    assert st == {"has_user": False, "authenticated": False, "onboarding_complete": False, "csrf_token": None, "demo": True}
+    assert st == {"has_user": False, "authenticated": False, "onboarding_complete": False, "demo": True}
 
 
 def test_setup_wrong_code_rejected(client: TestClient) -> None:
@@ -54,9 +54,11 @@ def test_generated_setup_code_format() -> None:
 
 def test_setup_then_second_setup_rejected(client: TestClient) -> None:
     headers = do_setup(client)
-    st = _state(client)
+    st = _state(client, headers)
     assert st["has_user"] is True and st["authenticated"] is True
-    assert st["csrf_token"] == headers["x-csrf-token"]
+    assert "csrf_token" not in st  # only setup/login hand out the token
+    # The cookie alone is not enough to count as authenticated.
+    assert _state(client)["authenticated"] is False
     r = client.post("/api/auth/setup", json={"setup_code": SETUP_CODE, "password": "another long passphrase"})
     assert r.status_code == 409
 
@@ -103,7 +105,7 @@ def test_login_logout_cycle(client: TestClient) -> None:
     assert r.status_code == 200
     new_headers = {"x-csrf-token": r.json()["csrf_token"]}
     assert new_headers != headers
-    assert client.get("/api/dashboard").status_code == 200
+    assert client.get("/api/dashboard", headers=new_headers).status_code == 200
 
 
 def test_login_revokes_previous_session(client: TestClient, ctx: AppContext) -> None:
@@ -217,22 +219,74 @@ def test_throttle_unit(monkeypatch: pytest.MonkeyPatch) -> None:
     clock = [1000.0]
     monkeypatch.setattr("app.core.auth.time.monotonic", lambda: clock[0])
     t = LoginThrottle()
-    for _ in range(5):
-        assert t.retry_after("a") == 0
-        t.failure("a")
-    assert t.retry_after("a") == 1
-    assert t.retry_after("b") == 0  # per client
+    for _ in range(LoginThrottle.FREE_ATTEMPTS):
+        assert t.begin("10.0.0.1") == 0
+        t.fail("10.0.0.1")
+    assert t.begin("10.0.0.1") == 1  # rejected, not counted
+    assert t.begin("10.0.0.2") == 0  # per client
     clock[0] += 1.0
-    assert t.retry_after("a") == 0
-    for _ in range(20):
-        t.failure("a")
-    assert t.retry_after("a") == LoginThrottle.MAX_DELAY  # exponential back-off is capped
-    for _ in range(10):
-        t.failure("c")
-    assert t.retry_after("fresh-client") == LoginThrottle.GLOBAL_WINDOW
-    clock[0] += LoginThrottle.GLOBAL_WINDOW + 1
-    t.success("a")
-    assert t.retry_after("a") == 0
+    assert t.begin("10.0.0.1") == 0
+    t.success("10.0.0.1")
+    assert t.retry_after("10.0.0.1") == 0
+
+
+def test_throttle_counts_parallel_attempts() -> None:
+    # Attempts are counted when they start, so concurrent requests cannot all
+    # pass the check before any of them has failed.
+    t = LoginThrottle()
+    allowed = [t.begin("10.0.0.9") == 0 for _ in range(20)]
+    assert sum(allowed) == LoginThrottle.FREE_ATTEMPTS
+
+
+def test_throttle_backoff_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [0.0]
+    monkeypatch.setattr("app.core.auth.time.monotonic", lambda: clock[0])
+    t = LoginThrottle()
+    for _ in range(40):
+        clock[0] += LoginThrottle.MAX_DELAY + 1
+        t.begin("a")
+    assert t.retry_after("a") == LoginThrottle.MAX_DELAY
+
+
+def test_global_ceiling_does_not_lock_out_owner() -> None:
+    t = LoginThrottle()
+    for i in range(LoginThrottle.GLOBAL_LIMIT):
+        ip = f"203.0.113.{i}"
+        assert t.begin(ip) == 0
+        t.fail(ip)
+    assert t.begin("203.0.113.1") > 0  # attacker addresses are blocked
+    assert t.begin("192.168.1.20") == 0  # a client without failures still gets in
+
+
+def test_throttle_groups_ipv6_by_prefix() -> None:
+    t = LoginThrottle()
+    for i in range(LoginThrottle.FREE_ATTEMPTS):
+        assert t.begin(f"2001:db8:1:2::{i + 1}") == 0
+    assert t.begin("2001:db8:1:2::ffff") > 0  # same /64, different host part
+    assert t.begin("2001:db8:1:3::1") == 0
+
+
+def test_password_hashing_concurrency_is_bounded(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    do_setup(client)
+    from app.core import auth as core_auth
+
+    monkeypatch.setattr(core_auth, "_HASH_WAIT_S", 0.01)
+    held = [core_auth._HASH_SLOTS.acquire(), core_auth._HASH_SLOTS.acquire()]
+    try:
+        r = client.post("/api/auth/login", json={"password": PASSWORD})
+        assert r.status_code == 503
+    finally:
+        for ok in held:
+            if ok:
+                core_auth._HASH_SLOTS.release()
+    assert client.post("/api/auth/login", json={"password": PASSWORD}).status_code == 200
+
+
+def test_get_requests_require_csrf(client: TestClient) -> None:
+    headers = do_setup(client)
+    assert client.get("/api/dashboard").status_code == 403  # cookie without token
+    assert client.get("/api/dashboard", headers={"x-csrf-token": "forged"}).status_code == 403
+    assert client.get("/api/dashboard", headers=headers).status_code == 200
 
 
 def test_session_idle_expiry(client: TestClient, ctx: AppContext) -> None:
@@ -276,11 +330,11 @@ def test_overlong_session_cookie_rejected(ctx: AppContext) -> None:
 def test_revoke_other_sessions(client: TestClient, ctx: AppContext) -> None:
     headers = do_setup(client)
     other, _ = ctx.sessions.create("other device")
-    listed = client.get("/api/auth/sessions").json()["sessions"]
+    listed = client.get("/api/auth/sessions", headers=headers).json()["sessions"]
     assert len(listed) == 2 and sum(s["current"] for s in listed) == 1
     assert client.post("/api/auth/sessions/revoke-others", headers=headers).status_code == 200
     assert ctx.sessions.validate(other) is None
-    assert client.get("/api/dashboard").status_code == 200
+    assert client.get("/api/dashboard", headers=headers).status_code == 200
 
 
 def test_security_headers(client: TestClient) -> None:

@@ -46,6 +46,7 @@ def build_context(settings: Settings) -> AppContext:
     db = Database(settings.db_path)
     db.migrate()
     store = Store(db, keys)
+    store.verify_master_key()
     integrations = Integrations(demo=settings.demo_mode)
     analytics = Analytics(store)
     return AppContext(

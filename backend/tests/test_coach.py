@@ -148,7 +148,7 @@ def test_coach_chat_and_brief_demo(client: TestClient, auth: dict[str, str]) -> 
     connect_all(client, auth)
     r = client.post("/api/connections/openrouter", json={"api_key": "sk-or-v1-abcdefghijklmnopqrstuvwxyz"}, headers=auth)
     assert r.status_code == 200
-    settings = client.get("/api/settings").json()
+    settings = client.get("/api/settings", headers=auth).json()
     assert settings["ai_model"].startswith("mistralai/")
     client.put("/api/settings", json={"ai_consent": True}, headers=auth)
 
@@ -158,18 +158,18 @@ def test_coach_chat_and_brief_demo(client: TestClient, auth: dict[str, str]) -> 
     assert r.status_code == 200
     lines = [json.loads(x) for x in r.text.strip().splitlines()]
     assert lines[-1] == {"done": True}
-    msgs = client.get("/api/coach/messages").json()["messages"]
+    msgs = client.get("/api/coach/messages", headers=auth).json()["messages"]
     assert [m["role"] for m in msgs] == ["user", "assistant"]
 
     r = client.post("/api/coach/brief", headers=auth)
     assert r.status_code == 200 and r.json()["brief"]["content"]["headline"]
-    assert client.get("/api/coach/brief").json()["brief"] is not None
+    assert client.get("/api/coach/brief", headers=auth).json()["brief"] is not None
 
-    ctx = client.get("/api/coach/context").json()["context"]
+    ctx = client.get("/api/coach/context", headers=auth).json()["context"]
     assert "hevy:" not in ctx and "garmin:" not in ctx
 
     assert client.delete("/api/coach/messages", headers=auth).status_code == 200
-    assert client.get("/api/coach/messages").json()["messages"] == []
+    assert client.get("/api/coach/messages", headers=auth).json()["messages"] == []
 
 
 def test_settings_validation(client: TestClient, auth: dict[str, str]) -> None:
@@ -181,3 +181,13 @@ def test_settings_validation(client: TestClient, auth: dict[str, str]) -> None:
     assert r.json()["ai_consent_at"] is not None
     r = client.put("/api/settings", json={"ai_consent": False}, headers=auth)
     assert r.json()["ai_consent_at"] is None
+
+
+def test_parse_brief_is_linear_on_hostile_input() -> None:
+    import time
+
+    raw = "{" * 200_000 + "x"
+    start = time.perf_counter()
+    with pytest.raises(IntegrationError):
+        CoachService.parse_brief(raw)
+    assert time.perf_counter() - start < 1.0

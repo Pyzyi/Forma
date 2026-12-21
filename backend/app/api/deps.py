@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import Depends, HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, Response, status
 
 from ..context import AppContext
 from ..core.auth import Session, csrf_matches
 from ..core.http import client_ip
 
+# Over HTTPS the cookie carries the ``__Host-`` prefix: the browser then refuses
+# any Domain attribute and requires Secure + Path=/, so sibling hosts cannot
+# overwrite ("toss") it. Plain HTTP (LAN without TLS) cannot use the prefix.
 SESSION_COOKIE = "forma_session"
+SESSION_COOKIE_SECURE = "__Host-forma_session"
 CSRF_HEADER = "x-csrf-token"
-SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
 
 
 def get_ctx(request: Request) -> AppContext:
@@ -23,11 +26,34 @@ def get_ctx(request: Request) -> AppContext:
 Ctx = Annotated[AppContext, Depends(get_ctx)]
 
 
+def session_token(request: Request) -> str | None:
+    return request.cookies.get(SESSION_COOKIE_SECURE) or request.cookies.get(SESSION_COOKIE)
+
+
+def clear_session_cookies(response: Response) -> None:
+    response.delete_cookie(SESSION_COOKIE_SECURE, path="/", secure=True, httponly=True, samesite="strict")
+    response.delete_cookie(SESSION_COOKIE, path="/", httponly=True, samesite="strict")
+
+
+def authenticated_session(request: Request, ctx: AppContext) -> Session | None:
+    """A session counts only together with its CSRF token.
+
+    Cookies are not isolated by port, so another app on the same host could
+    receive the cookie. The CSRF token lives in origin-scoped browser storage
+    and is required on *every* API request, including reads; a cookie alone
+    therefore grants nothing.
+    """
+    session = ctx.sessions.validate(session_token(request))
+    if session is None or not csrf_matches(session, request.headers.get(CSRF_HEADER)):
+        return None
+    return session
+
+
 def require_session(request: Request, ctx: Ctx) -> Session:
-    session = ctx.sessions.validate(request.cookies.get(SESSION_COOKIE))
+    session = ctx.sessions.validate(session_token(request))
     if session is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Nicht angemeldet.")
-    if request.method not in SAFE_METHODS and not csrf_matches(session, request.headers.get(CSRF_HEADER)):
+    if not csrf_matches(session, request.headers.get(CSRF_HEADER)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "CSRF-Prüfung fehlgeschlagen.")
     request.state.session = session
     return session

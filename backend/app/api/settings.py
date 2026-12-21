@@ -11,10 +11,12 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import __version__
-from ..core.auth import SetupCode, verify_password
+from ..core.auth import SetupCode
+from ..core.crypto import KeyRing, rotate_master_key
 from ..integrations.base import IntegrationError
 from ..integrations.openrouter import validate_model
-from .deps import SESSION_COOKIE, AuthSession, Ctx, ip_of
+from .auth import begin_attempt, check_password
+from .deps import AuthSession, Ctx, clear_session_cookies, ip_of
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -60,7 +62,7 @@ def update_settings(body: SettingsUpdate, ctx: Ctx, _: AuthSession) -> dict[str,
         try:
             validate_model(changes["ai_model"])
         except IntegrationError as exc:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     if "ai_consent" in changes:
         changes["ai_consent_at"] = int(datetime.now(UTC).timestamp()) if changes["ai_consent"] else None
         ctx.store.audit("privacy.ai_consent_" + ("given" if changes["ai_consent"] else "withdrawn"))
@@ -71,13 +73,12 @@ def update_settings(body: SettingsUpdate, ctx: Ctx, _: AuthSession) -> dict[str,
 
 
 async def _confirm(ctx: Ctx, request: Request, password: str) -> None:
+    """Re-authentication for sensitive actions, with the same throttling as login."""
     ip = ip_of(request, ctx)
-    wait = ctx.throttle.retry_after(ip)
-    if wait:
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"Bitte {wait} Sekunden warten.")
+    begin_attempt(ctx, ip)
     row = ctx.db.conn().execute("SELECT password_hash FROM app_user WHERE id = 1").fetchone()
-    if not await run_in_threadpool(verify_password, row["password_hash"] if row else None, password):
-        ctx.throttle.failure(ip)
+    if not await check_password(row["password_hash"] if row else None, password):
+        ctx.throttle.fail(ip)
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Passwort ist falsch.")
     ctx.throttle.success(ip)
 
@@ -136,9 +137,15 @@ async def erase_all(body: PasswordConfirm, request: Request, response: Response,
     if ctx.sync.is_running:
         raise HTTPException(status.HTTP_409_CONFLICT, "Bitte warten, bis die Synchronisation beendet ist.")
     await run_in_threadpool(ctx.store.erase_everything)
+    # Old copies of the database (backups, snapshots) must not stay decryptable
+    # with the key that is still on disk.
+    new_key = await run_in_threadpool(rotate_master_key, ctx.settings.key_file, ctx.settings.master_key_b64)
+    if new_key is not None:
+        ctx.store.keys = KeyRing(new_key)
+    ctx.store.write_key_check()
     ctx.setup_code = SetupCode(ctx.settings.setup_code)
     ctx.setup_code.announce()
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    clear_session_cookies(response)
     return {"ok": True}
 
 

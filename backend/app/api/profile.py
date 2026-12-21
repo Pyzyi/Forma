@@ -43,7 +43,7 @@ def update_profile(body: ProfileUpdate, ctx: Ctx, _: AuthSession) -> dict[str, A
     try:
         ctx.profile.update_manual(body.values)
     except ProfileValidationError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     ctx.store.audit("profile.updated", ",".join(sorted(body.values))[:200])
     return _view(ctx)
 
@@ -53,7 +53,7 @@ def reset_field(body: ResetBody, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     try:
         ctx.profile.reset_to_synced(body.field)
     except ProfileValidationError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
     return _view(ctx)
 
 
@@ -61,9 +61,9 @@ def reset_field(body: ResetBody, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
 def complete_onboarding(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     missing = ctx.profile.missing_required(ctx.analytics.latest_body())
     if missing:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, {"message": "Pflichtangaben fehlen.", "missing": missing})
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"message": "Pflichtangaben fehlen.", "missing": missing})
     if not (ctx.store.has_secret("garmin_tokens") or ctx.store.has_secret("hevy_api_key")):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Bitte mindestens Garmin oder Hevy verbinden.")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Bitte mindestens Garmin oder Hevy verbinden.")
     ctx.store.set_meta("onboarding_complete", "1")
     ctx.store.audit("onboarding.completed")
     if not ctx.sync.is_running:

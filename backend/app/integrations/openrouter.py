@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -62,9 +63,14 @@ def _error_message(resp: httpx.Response) -> IntegrationError:
     return IntegrationError(f"OpenRouter antwortete mit Status {resp.status_code}.")
 
 
-def _json(resp: httpx.Response) -> Any:
+MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # model list / completion JSON
+MAX_STREAM_BYTES = 512 * 1024  # one streamed answer
+STREAM_DEADLINE_S = 180.0  # wall clock for a whole streamed answer
+
+
+def _json(raw: bytes) -> Any:
     try:
-        return resp.json()
+        return json.loads(raw)
     except ValueError as exc:
         raise IntegrationError("OpenRouter lieferte eine ungültige Antwort.") from exc
 
@@ -90,23 +96,29 @@ class OpenRouterClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def validate(self) -> None:
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> bytes:
+        """Non-streaming request whose response body is capped in size."""
         try:
-            resp = self._http.get("/key")
+            with self._http.stream(method, path, json=body) as resp:
+                if resp.status_code != 200:
+                    resp.read()
+                    raise _error_message(resp)
+                buf = bytearray()
+                for chunk in resp.iter_bytes():
+                    buf += chunk
+                    if len(buf) > MAX_RESPONSE_BYTES:
+                        raise IntegrationError("Die Antwort von OpenRouter ist unerwartet groß.")
+                return bytes(buf)
         except httpx.HTTPError as exc:
             raise IntegrationError("OpenRouter ist nicht erreichbar.") from exc
-        if resp.status_code != 200:
-            raise _error_message(resp)
+
+    def validate(self) -> None:
+        self._request("GET", "/key")
 
     def mistral_models(self) -> list[dict[str, Any]]:
-        try:
-            resp = self._http.get("/models")
-        except httpx.HTTPError as exc:
-            raise IntegrationError("OpenRouter ist nicht erreichbar.") from exc
-        if resp.status_code != 200:
-            raise _error_message(resp)
+        raw = self._request("GET", "/models")
         models: list[dict[str, Any]] = []
-        for m in as_list(as_dict(_json(resp)).get("data")):
+        for m in as_list(as_dict(_json(raw)).get("data")):
             mid = text(m.get("id"), 100) if isinstance(m, dict) else None
             if not mid or not MODEL_RE.fullmatch(mid) or mid.endswith(":free"):
                 continue
@@ -136,13 +148,8 @@ class OpenRouterClient:
         }
 
     def complete(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 900) -> str:
-        try:
-            resp = self._http.post("/chat/completions", json=self._body(model, messages, privacy, max_tokens, False))
-        except httpx.HTTPError as exc:
-            raise IntegrationError("OpenRouter ist nicht erreichbar.") from exc
-        if resp.status_code != 200:
-            raise _error_message(resp)
-        data = as_dict(_json(resp))
+        raw = self._request("POST", "/chat/completions", self._body(model, messages, privacy, max_tokens, False))
+        data = as_dict(_json(raw))
         if data.get("error"):
             raise IntegrationError("Das Modell hat einen Fehler gemeldet.")
         content = dig(data, "choices", 0, "message", "content")
@@ -157,7 +164,12 @@ class OpenRouterClient:
                 if resp.status_code != 200:
                     resp.read()
                     raise _error_message(resp)
+                deadline = time.monotonic() + STREAM_DEADLINE_S
+                received = 0
                 for line in resp.iter_lines():
+                    received += len(line) + 1
+                    if received > MAX_STREAM_BYTES or time.monotonic() > deadline:
+                        raise IntegrationError("Die Antwort wurde wegen Länge oder Dauer abgebrochen.")
                     if not line.startswith("data: "):
                         continue  # SSE comments / keep-alives
                     data = line[6:].strip()

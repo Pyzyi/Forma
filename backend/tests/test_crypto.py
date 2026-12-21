@@ -100,3 +100,27 @@ def test_env_key_takes_precedence(tmp_path: Path) -> None:
 def test_env_key_invalid(tmp_path: Path, value: str) -> None:
     with pytest.raises(ValueError):
         load_or_create_master_key(tmp_path / "k", value)
+
+
+def test_wrong_master_key_refuses_start(tmp_path: Path) -> None:
+    from app.db.database import Database
+    from app.db.store import Store
+
+    db = Database(tmp_path / "forma.db")
+    db.migrate()
+    Store(db, KeyRing(os.urandom(32))).verify_master_key()  # first start writes the check value
+    with pytest.raises(RuntimeError, match="Master-Schlüssel"):
+        Store(db, KeyRing(os.urandom(32))).verify_master_key()
+
+
+def test_rotate_master_key(tmp_path: Path) -> None:
+    from app.core.crypto import rotate_master_key
+
+    key_file = tmp_path / "keys" / "master.key"
+    first = load_or_create_master_key(key_file, None)
+    second = rotate_master_key(key_file, None)
+    assert second is not None and second != first
+    assert load_or_create_master_key(key_file, None) == second
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
+    assert [p.name for p in key_file.parent.iterdir()] == ["master.key"]  # no temp files left
+    assert rotate_master_key(key_file, base64.b64encode(os.urandom(32)).decode()) is None

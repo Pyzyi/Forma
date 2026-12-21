@@ -5,6 +5,7 @@ Docs: https://developers.hevy.com – authentication via the ``api-key`` header.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -16,6 +17,7 @@ from .base import IntegrationError, as_list, day_str, integer, num, prune, text
 
 BASE_URL = "https://api.hevyapp.com"
 API_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_PAGES = 500  # hard stop against a misbehaving paginator
 
 SET_TYPES = {"normal", "warmup", "dropset", "failure"}
@@ -139,7 +141,12 @@ class HevyClient:
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         try:
-            resp = self._http.get(path, params=params)
+            with self._http.stream("GET", path, params=params) as resp:
+                raw = bytearray()
+                for chunk in resp.iter_bytes():
+                    raw += chunk
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        raise IntegrationError("Die Antwort von Hevy ist unerwartet groß.")
         except httpx.HTTPError as exc:
             raise IntegrationError("Hevy ist momentan nicht erreichbar.") from exc
         if resp.status_code in (401, 403):
@@ -151,7 +158,7 @@ class HevyClient:
         if resp.status_code != 200:
             raise IntegrationError(f"Hevy antwortete mit Status {resp.status_code}.")
         try:
-            data = resp.json()
+            data = json.loads(raw)
         except ValueError as exc:
             raise IntegrationError("Hevy lieferte eine ungültige Antwort.") from exc
         if not isinstance(data, dict):

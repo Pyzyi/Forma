@@ -7,12 +7,13 @@ rows can be found without decrypting the whole table.
 
 from __future__ import annotations
 
+import base64
 import json
 import time
 from dataclasses import dataclass
 from typing import Any
 
-from ..core.crypto import KeyRing
+from ..core.crypto import DecryptionError, KeyRing
 from .database import Database
 
 SECRET_NAMES = frozenset({"garmin_tokens", "hevy_api_key", "openrouter_api_key"})
@@ -48,6 +49,33 @@ class Store:
     def get_meta(self, key: str) -> str | None:
         row = self.db.conn().execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else None
+
+    # -- key verification ---------------------------------------------------
+    _KEY_CHECK = b"forma-key-check-v1"
+
+    def verify_master_key(self) -> None:
+        """Refuse to start with a key that does not belong to this database.
+
+        Without this check a lost or swapped key file would silently produce a
+        new key, and every encrypted row would then fail to decrypt.
+        """
+        stored = self.get_meta("key_check")
+        if stored is None:
+            self.write_key_check()
+            return
+        try:
+            ok = self.keys.secrets.decrypt(base64.b64decode(stored), "meta:key_check") == self._KEY_CHECK
+        except (DecryptionError, ValueError):
+            ok = False
+        if not ok:
+            raise RuntimeError(
+                "Der Master-Schlüssel passt nicht zur Datenbank. Bitte die richtige Schlüsseldatei (/keys) wiederherstellen; "
+                "Forma startet nicht, um keine Daten zu überschreiben."
+            )
+
+    def write_key_check(self) -> None:
+        blob = self.keys.secrets.encrypt(self._KEY_CHECK, "meta:key_check")
+        self.set_meta("key_check", base64.b64encode(blob).decode())
 
     def set_meta(self, key: str, value: str) -> None:
         with self.db.tx() as c:

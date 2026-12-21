@@ -1,17 +1,17 @@
-// Minimal typed API client. Same-origin only; the session lives in an HttpOnly
-// cookie, the CSRF token in memory (never in localStorage).
+// Minimal typed API client. Same-origin only; the session lives in an HttpOnly cookie.
 
-// The CSRF token is required on every API request (GET included), so a leaked
-// session cookie alone is useless. It lives in sessionStorage: per tab, cleared
-// when the tab closes, never sent automatically by the browser.
+// The CSRF token is required on every API request (GET included). Browser
+// cookies are not isolated by port, so another app on the same host could see
+// the session cookie – but not this token: localStorage is scoped to the exact
+// origin (scheme + host + port) and is never sent automatically.
 const CSRF_KEY = "forma.csrf";
-let csrfToken: string | null = sessionStorage.getItem(CSRF_KEY);
+let csrfToken: string | null = localStorage.getItem(CSRF_KEY);
 let onUnauthorized: (() => void) | null = null;
 
 export function setCsrf(token: string | null): void {
   csrfToken = token;
-  if (token) sessionStorage.setItem(CSRF_KEY, token);
-  else sessionStorage.removeItem(CSRF_KEY);
+  if (token) localStorage.setItem(CSRF_KEY, token);
+  else localStorage.removeItem(CSRF_KEY);
 }
 
 export function hasCsrf(): boolean {

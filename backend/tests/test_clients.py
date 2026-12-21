@@ -307,3 +307,34 @@ def test_openrouter_stream_network_error() -> None:
 
     with openrouter(handler) as c, pytest.raises(IntegrationError):
         list(c.stream("mistralai/m", [], Privacy()))
+
+
+def test_openrouter_oversized_response_is_rejected() -> None:
+    from app.integrations import openrouter as mod
+
+    big = b'{"data": [' + b'{"id": "x"},' * 300_000 + b'{"id": "y"}]}'
+    assert len(big) > mod.MAX_RESPONSE_BYTES
+    client = openrouter(lambda _req: httpx.Response(200, content=big))
+    with pytest.raises(IntegrationError, match="groß"):
+        client.mistral_models()
+
+
+def test_openrouter_stream_is_capped() -> None:
+    from app.integrations import openrouter as mod
+
+    chunk = json.dumps({"choices": [{"delta": {"content": "a" * 1000}}]})
+    body = ("".join(f"data: {chunk}\n\n" for _ in range(2000))).encode()
+    assert len(body) > mod.MAX_STREAM_BYTES
+    client = openrouter(lambda _req: httpx.Response(200, content=body))
+    with pytest.raises(IntegrationError, match="abgebrochen"):
+        for _ in client.stream("mistralai/mistral-medium-3.1", [{"role": "user", "content": "x"}], Privacy()):
+            pass
+
+
+def test_hevy_oversized_response_is_rejected() -> None:
+    from app.integrations import hevy as mod
+
+    big = b'{"workouts": [], "pad": "' + b"x" * (mod.MAX_RESPONSE_BYTES + 10) + b'"}'
+    client = hevy(lambda _req: httpx.Response(200, content=big))
+    with pytest.raises(IntegrationError, match="groß"):
+        client.validate()

@@ -148,7 +148,7 @@ def test_profile_api_flow(client: TestClient, auth: dict[str, str]) -> None:
     assert r.status_code == 422
 
     connect_all(client, auth)
-    view = client.get("/api/profile").json()
+    view = client.get("/api/profile", headers=auth).json()
     # Demo Garmin profile provides birth date, sex, height and weight automatically.
     assert view["fields"]["height_cm"]["source"] == "garmin"
     assert set(view["missing_required"]) == {"experience_level", "goals", "days_per_week"}

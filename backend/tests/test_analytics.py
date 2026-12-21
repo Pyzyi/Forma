@@ -201,10 +201,10 @@ def test_cardio_session_label(store: Store) -> None:
 
 
 def test_dashboard_endpoints_empty(client: Any, auth: dict[str, str]) -> None:
-    assert client.get("/api/dashboard").status_code == 200
-    assert client.get("/api/trends?days=7").status_code == 200
-    assert client.get("/api/trends?days=1000").status_code == 422
-    assert client.get("/api/training/strength?weeks=4").status_code == 200
-    assert client.get("/api/training/sessions?days=0").status_code == 422
-    assert client.get("/api/training/sessions/hevy:unknown").status_code == 404
-    assert client.get("/api/training/sessions/..%2F..%2Fetc").status_code in (404, 422)
+    assert client.get("/api/dashboard", headers=auth).status_code == 200
+    assert client.get("/api/trends?days=7", headers=auth).status_code == 200
+    assert client.get("/api/trends?days=1000", headers=auth).status_code == 422
+    assert client.get("/api/training/strength?weeks=4", headers=auth).status_code == 200
+    assert client.get("/api/training/sessions?days=0", headers=auth).status_code == 422
+    assert client.get("/api/training/sessions/hevy:unknown", headers=auth).status_code == 404
+    assert client.get("/api/training/sessions/..%2F..%2Fetc", headers=auth).status_code in (404, 422)

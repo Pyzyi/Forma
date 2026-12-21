@@ -30,8 +30,11 @@ log = logging.getLogger("forma")
 def _configure_logging(level: str) -> None:
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # Third-party libraries log request URLs/bodies at DEBUG/INFO – keep them quiet.
-    for noisy in ("httpx", "httpcore", "garminconnect", "curl_cffi", "urllib3"):
+    for noisy in ("httpx", "httpcore", "curl_cffi", "urllib3"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
+    # garminconnect includes account identifiers in its error messages; our
+    # connector reports failures itself without personal data.
+    logging.getLogger("garminconnect").setLevel(logging.CRITICAL)
 
 
 async def _scheduler(ctx: AppContext) -> None:
@@ -72,6 +75,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         app.state.ctx = ctx
         if settings.demo_mode:
             log.warning("DEMO MODE: synthetic data, no external connections.")
+        if not settings.allowed_hosts:
+            log.warning(
+                "FORMA_ALLOWED_HOSTS is not set: only IP addresses, localhost and .local/.lan/.home.arpa names are accepted. "
+                "Set it to your own hostname when using a reverse proxy."
+            )
         if not ctx.has_user:
             ctx.setup_code.announce()
         task = asyncio.create_task(_scheduler(ctx))

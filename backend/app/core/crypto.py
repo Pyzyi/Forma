@@ -122,3 +122,26 @@ def load_or_create_master_key(key_file: Path, env_b64: str | None) -> bytes:
         key_file,
     )
     return key
+
+
+def rotate_master_key(key_file: Path, env_b64: str | None) -> bytes | None:
+    """Replace the key file with a fresh key (used after erasing all data).
+
+    Old backups of the data volume then become undecryptable with the current
+    key file. Returns None when the key is supplied via environment variable,
+    because it cannot be changed from inside the container.
+    """
+    if env_b64:
+        log.warning("Master key comes from FORMA_MASTER_KEY and cannot be rotated automatically – replace it manually.")
+        return None
+    key = secrets.token_bytes(_KEY_LEN)
+    key_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    tmp = key_file.with_name(f".{key_file.name}.{secrets.token_hex(4)}.tmp")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(base64.b64encode(key) + b"\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(tmp, key_file)
+    log.warning("Master key rotated after full erasure. Replace any backup of %s with the new key.", key_file)
+    return key

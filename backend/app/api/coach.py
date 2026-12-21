@@ -72,7 +72,7 @@ def chat(body: ChatBody, ctx: Ctx, _: AuthSession) -> StreamingResponse:
     key, model, settings = _ready(ctx)
     message = "".join(ch for ch in body.message if ch.isprintable() or ch == "\n").strip()
     if not message:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Leere Nachricht.")
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Leere Nachricht.")
     prompt = ctx.coach.chat_messages(message)
     ctx.store.add_coach_message("user", message)
     privacy = privacy_from_settings(settings)

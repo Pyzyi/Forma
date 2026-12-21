@@ -71,24 +71,47 @@ class SecurityHeadersMiddleware:
         await self.app(scope, receive, wrapped)
 
 
+_LOCAL_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".localhost")
+
+
+def is_local_hostname(hostname: str) -> bool:
+    """IP literals, localhost and private DNS suffixes – the safe default for a LAN app."""
+    name = hostname.strip("[]")
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    return name == "localhost" or name.endswith(_LOCAL_SUFFIXES)
+
+
 class HostValidationMiddleware:
-    """Rejects requests with an unexpected Host header (DNS-rebinding defence)."""
+    """Rejects requests with an unexpected Host header (DNS-rebinding defence).
+
+    With ``FORMA_ALLOWED_HOSTS`` set, only those names are accepted. Without it,
+    IP addresses, ``localhost`` and private suffixes (``.local``, ``.lan``,
+    ``.home.arpa`` …) are allowed, so a public DNS name that suddenly resolves to
+    the home server (DNS rebinding) is still refused.
+    """
 
     def __init__(self, app: ASGIApp, allowed_hosts: tuple[str, ...]) -> None:
         self.app = app
         self.allowed = allowed_hosts
 
+    def _ok(self, hostname: str) -> bool:
+        return hostname in self.allowed if self.allowed else is_local_hostname(hostname)
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http" and self.allowed:
+        if scope["type"] == "http":
             host = ""
             for k, v in scope.get("headers", []):
                 if k == b"host":
                     host = v.decode("latin-1").lower()
                     break
             hostname = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
-            if hostname not in self.allowed:
+            if not self._ok(hostname):
                 await send({"type": "http.response.start", "status": 400, "headers": [(b"content-type", b"text/plain")]})
-                await send({"type": "http.response.body", "body": b"Invalid host"})
+                await send({"type": "http.response.body", "body": b"Invalid host. Set FORMA_ALLOWED_HOSTS to your hostname."})
                 return
         await self.app(scope, receive, send)
 

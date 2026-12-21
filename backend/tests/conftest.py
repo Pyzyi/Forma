@@ -62,7 +62,7 @@ def app(env: Env) -> FastAPI:
 
 @pytest.fixture
 def client(app: FastAPI) -> Iterator[TestClient]:
-    with TestClient(app, base_url="http://testserver") as c:
+    with TestClient(app, base_url="http://localhost") as c:
         yield c
 
 

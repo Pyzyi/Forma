@@ -38,7 +38,7 @@ def _db_bytes(env: Env) -> bytes:
 
 def test_no_plaintext_health_data_or_secrets_on_disk(client: TestClient, ctx: AppContext, synced: dict[str, str], env: Env) -> None:
     # Sanity: data really exists.
-    assert client.get("/api/training/sessions?days=14").json()["sessions"]
+    assert client.get("/api/training/sessions?days=14", headers=synced).json()["sessions"]
     raw = _db_bytes(env)
     for needle in (
         b"Bench Press",
@@ -92,9 +92,9 @@ def test_erase_health(client: TestClient, ctx: AppContext, synced: dict[str, str
     for table in ("daily_metrics", "activities", "body_measurements", "coach_messages", "coach_briefs", "sync_state"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608
     # Account, connections and profile survive.
-    assert client.get("/api/dashboard").status_code == 200
+    assert client.get("/api/dashboard", headers=synced).status_code == 200
     assert ctx.store.has_secret("hevy_api_key")
-    assert client.get("/api/profile").json()["fields"]["experience_level"]["value"] == "advanced"
+    assert client.get("/api/profile", headers=synced).json()["fields"]["experience_level"]["value"] == "advanced"
 
 
 def test_erase_health_refused_while_syncing(client: TestClient, ctx: AppContext, synced: dict[str, str]) -> None:
@@ -104,14 +104,17 @@ def test_erase_health_refused_while_syncing(client: TestClient, ctx: AppContext,
 
 
 def test_erase_all_returns_to_setup(client: TestClient, ctx: AppContext, synced: dict[str, str], env: Env) -> None:
+    old_key = env.key_file.read_bytes()
     r = client.post("/api/privacy/erase-all", json={"password": PASSWORD}, headers=synced)
     assert r.status_code == 200
-    state = client.get("/api/auth/state").json()
+    state = client.get("/api/auth/state", headers=synced).json()
     assert state["has_user"] is False and state["authenticated"] is False and state["onboarding_complete"] is False
     assert client.get("/api/dashboard").status_code == 401
     conn = ctx.db.conn()
     for table in ("secrets", "profile", "activities", "daily_metrics", "sessions", "settings", "app_user", "audit_log"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608
+    # The master key was rotated: old backups of the database no longer match it.
+    assert env.key_file.read_bytes() != old_key
     # A new owner can set the instance up again (setup code required again).
     assert client.post("/api/auth/setup", json={"setup_code": "WRONG", "password": PASSWORD}).status_code == 403
     assert client.post("/api/auth/setup", json={"setup_code": SETUP_CODE, "password": PASSWORD}).status_code == 200
@@ -121,7 +124,7 @@ def test_disconnect_removes_secret(client: TestClient, ctx: AppContext, synced: 
     for name, secret in (("garmin", "garmin_tokens"), ("hevy", "hevy_api_key"), ("openrouter", "openrouter_api_key")):
         assert client.delete(f"/api/connections/{name}", headers=synced).status_code == 200
         assert not ctx.store.has_secret(secret)
-    conns = client.get("/api/connections").json()
+    conns = client.get("/api/connections", headers=synced).json()
     assert not conns["garmin"]["connected"] and not conns["hevy"]["connected"] and not conns["openrouter"]["connected"]
 
 
@@ -144,7 +147,7 @@ def test_connect_rate_limit(client: TestClient, auth: dict[str, str]) -> None:
 
 
 def test_audit_log_has_no_secrets(client: TestClient, synced: dict[str, str]) -> None:
-    events = client.get("/api/privacy/audit").json()["events"]
+    events = client.get("/api/privacy/audit", headers=synced).json()["events"]
     blob = json.dumps(events)
     assert "connection.hevy_connected" in blob
     assert HEVY_KEY not in blob and OR_KEY not in blob and PASSWORD not in blob

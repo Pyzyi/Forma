@@ -3,7 +3,7 @@
 * Passwords: Argon2id (recommended by BSI TR-02102-1 for password hashing).
 * Sessions: 256-bit random tokens; only their SHA-256 hash is stored, so a
   database leak does not reveal usable session cookies.
-* CSRF: per-session synchroniser token, required as header on state changes.
+* CSRF: per-session synchroniser token, required as header on every API call.
 * First-run setup is gated by a one-time setup code printed to the container
   log, so nobody else on the LAN can claim a fresh instance.
 """
@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import ipaddress
 import logging
 import secrets
 import threading
@@ -31,6 +32,15 @@ MAX_PASSWORD_LENGTH = 256
 _hasher = PasswordHasher()  # Argon2id, RFC 9106 "low memory" profile (t=3, m=64 MiB, p=4)
 _dummy_hash = _hasher.hash(secrets.token_urlsafe(16))
 
+# Each Argon2 evaluation needs 64 MiB. Bounding concurrency keeps a burst of
+# parallel login attempts from exhausting RAM/CPU on a small home server.
+_HASH_SLOTS = threading.BoundedSemaphore(2)
+_HASH_WAIT_S = 10.0
+
+
+class AuthBusyError(RuntimeError):
+    """Too many password hashes in flight; the caller should answer 503."""
+
 
 class PasswordPolicyError(ValueError):
     pass
@@ -46,17 +56,26 @@ def validate_password_policy(password: str) -> None:
 
 
 def hash_password(password: str) -> str:
-    return _hasher.hash(password)
+    if not _HASH_SLOTS.acquire(timeout=_HASH_WAIT_S):
+        raise AuthBusyError
+    try:
+        return _hasher.hash(password)
+    finally:
+        _HASH_SLOTS.release()
 
 
 def verify_password(password_hash: str | None, password: str) -> bool:
     """Constant-effort verification (a dummy hash is checked if no user exists)."""
     if len(password) > MAX_PASSWORD_LENGTH:
         return False
+    if not _HASH_SLOTS.acquire(timeout=_HASH_WAIT_S):
+        raise AuthBusyError
     try:
         return _hasher.verify(password_hash or _dummy_hash, password) and password_hash is not None
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
+    finally:
+        _HASH_SLOTS.release()
 
 
 def _token_hash(token: str) -> bytes:
@@ -154,11 +173,30 @@ def csrf_matches(session: Session, header_value: str | None) -> bool:
     return bool(header_value) and hmac.compare_digest(session.csrf_token, header_value or "")
 
 
+def client_key(ip: str) -> str:
+    """Throttle key: IPv6 clients are grouped by /64 (one host usually owns a whole /64)."""
+    try:
+        addr = ipaddress.ip_address(ip)
+    except ValueError:
+        return ip
+    if isinstance(addr, ipaddress.IPv6Address):
+        if addr.ipv4_mapped is not None:
+            return str(addr.ipv4_mapped)
+        return str(ipaddress.IPv6Network((addr, 64), strict=False))
+    return str(addr)
+
+
 class LoginThrottle:
     """Exponential back-off per client plus a global ceiling.
 
-    After 5 failures a client must wait 2^(n-5) seconds (max 15 minutes)
-    before the next attempt is even evaluated.
+    * An attempt is counted when it *starts* (``begin``), so parallel requests
+      cannot slip past the limit while their password hashes are still running.
+      ``success`` clears the counter again.
+    * After 5 attempts without success a client must wait 2^(n-5) seconds
+      (max 15 minutes).
+    * The global ceiling (many failures across all clients) only blocks
+      clients that have failed themselves, so an attacker cannot lock the
+      owner out of their own instance.
     """
 
     FREE_ATTEMPTS = 5
@@ -171,31 +209,46 @@ class LoginThrottle:
         self._failures: dict[str, tuple[int, float]] = {}
         self._global: list[float] = []
 
-    def retry_after(self, client: str) -> int:
-        with self._lock:
-            t = time.monotonic()
-            self._global = [x for x in self._global if t - x < self.GLOBAL_WINDOW]
-            if len(self._global) >= self.GLOBAL_LIMIT:
-                return self.GLOBAL_WINDOW
-            count, last = self._failures.get(client, (0, 0.0))
-            if count < self.FREE_ATTEMPTS:
-                return 0
-            delay = min(2 ** (count - self.FREE_ATTEMPTS), self.MAX_DELAY)
-            remaining = delay - (t - last)
-            return max(0, int(remaining + 0.999))
+    def _wait(self, key: str, t: float) -> int:
+        self._global = [x for x in self._global if t - x < self.GLOBAL_WINDOW]
+        count, last = self._failures.get(key, (0, 0.0))
+        if count > 0 and len(self._global) >= self.GLOBAL_LIMIT:
+            return max(1, int(self.GLOBAL_WINDOW - (t - self._global[0]) + 0.999))
+        if count < self.FREE_ATTEMPTS:
+            return 0
+        delay = min(2 ** (count - self.FREE_ATTEMPTS), self.MAX_DELAY)
+        return max(0, int(delay - (t - last) + 0.999))
 
-    def failure(self, client: str) -> None:
+    def retry_after(self, client: str) -> int:
+        """Seconds the client still has to wait (0 = may try now); records nothing."""
+        with self._lock:
+            return self._wait(client_key(client), time.monotonic())
+
+    def begin(self, client: str) -> int:
+        """Atomically check the limit and, if allowed, count the attempt.
+
+        Returns the seconds to wait (> 0: rejected, nothing recorded).
+        """
+        key = client_key(client)
         with self._lock:
             t = time.monotonic()
-            count, _ = self._failures.get(client, (0, 0.0))
-            self._failures[client] = (count + 1, t)
-            self._global.append(t)
+            wait = self._wait(key, t)
+            if wait:
+                return wait
+            count, _ = self._failures.get(key, (0, 0.0))
+            self._failures[key] = (count + 1, t)
             if len(self._failures) > 10_000:  # bound memory
-                self._failures.clear()
+                self._failures = {key: self._failures[key]}
+            return 0
+
+    def fail(self, client: str) -> None:
+        """Mark an attempt started with ``begin`` as failed (global ceiling only)."""
+        with self._lock:
+            self._global.append(time.monotonic())
 
     def success(self, client: str) -> None:
         with self._lock:
-            self._failures.pop(client, None)
+            self._failures.pop(client_key(client), None)
 
 
 class SetupCode:

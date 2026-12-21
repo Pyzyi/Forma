@@ -26,7 +26,7 @@ def spa(env: Env) -> Iterator[TestClient]:
 
     from app.main import create_app
 
-    with TestClient(create_app()) as c:
+    with TestClient(create_app(), base_url="http://localhost") as c:
         yield c
 
 
@@ -98,3 +98,14 @@ def test_host_validation(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
         assert c.get("/healthz").status_code == 200
         assert c.get("/healthz", headers={"host": "evil.example"}).status_code == 400
         assert c.get("/healthz", headers={"host": "192.168.1.10:8080"}).status_code == 200
+
+
+def test_default_host_policy_blocks_public_names(env: Env) -> None:
+    # Without FORMA_ALLOWED_HOSTS only IPs, localhost and private suffixes pass (DNS rebinding).
+    from app.main import create_app
+
+    with TestClient(create_app(), base_url="http://localhost") as c:
+        for host in ("localhost:8080", "192.168.1.10", "[fd00::1]:8080", "zimaos.local", "nas.lan", "box.home.arpa"):
+            assert c.get("/healthz", headers={"host": host}).status_code == 200, host
+        for host in ("evil.example", "attacker.com:8080", "local.evil.com"):
+            assert c.get("/healthz", headers={"host": host}).status_code == 400, host
