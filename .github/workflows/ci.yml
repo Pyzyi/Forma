@@ -103,11 +103,11 @@ jobs:
         # The init container must stay idempotent: the second "up" runs it on
         # folders it already handed to the unprivileged app user.
         run: |
-          docker tag forma:ci forma:latest
-          printf 'services:\n  forma:\n    pull_policy: never\n' > /tmp/no-build.yml
+          docker tag forma:ci ghcr.io/pyzyi/forma:latest
+          printf 'services:\n  forma-init:\n    pull_policy: never\n  forma:\n    pull_policy: never\n' > /tmp/no-pull.yml
           for run in 1 2; do
             sudo mkdir -p /DATA/AppData
-            docker compose -f docker-compose.yml -f /tmp/no-build.yml up -d --wait --wait-timeout 90
+            docker compose -f docker-compose.yml -f /tmp/no-pull.yml up -d --wait --wait-timeout 90
             test "$(docker inspect -f '{{.State.ExitCode}}' forma-forma-init-1)" = 0
             docker compose down
           done
@@ -124,3 +124,49 @@ jobs:
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ steps.scan.outputs.sarif }}
+
+  # Published only from main and only after every check above has passed. Uses
+  # nothing but the runner's Docker CLI and the job's own short-lived token.
+  publish:
+    name: Publish image (${{ matrix.arch }})
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [backend, frontend, secrets, image]
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-latest }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and push
+        env:
+          TOKEN: ${{ github.token }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image:sha-$GITHUB_SHA-$ARCH" .
+          docker run --rm "$image:sha-$GITHUB_SHA-$ARCH" python -c "import app.main"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$image:sha-$GITHUB_SHA-$ARCH"
+
+  publish-latest:
+    name: Publish image (latest)
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - name: Combine both architectures
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$image:latest" -t "$image:sha-$GITHUB_SHA" \
+            "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"

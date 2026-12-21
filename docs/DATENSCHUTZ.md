@@ -63,7 +63,7 @@ Siehe [SECURITY.md](../SECURITY.md) und [BSI-GRUNDSCHUTZ.md](BSI-GRUNDSCHUTZ.md)
 
 1. Zugriff nur aus dem Heimnetz oder per VPN; sonst TLS-Reverse-Proxy.
 2. Verschlüsselte Backups von `data/` (`/DATA/AppData/forma/data`); dafür den Container stoppen und den ganzen Ordner kopieren (nicht nur `forma.db`); den Schlüssel (`/DATA/.forma-keys`) getrennt aufbewahren, z. B. im Passwortmanager.
-3. Regelmäßige Updates des Containers (Dependabot-PRs, neues Image bauen).
+3. Regelmäßige Updates des Containers (`docker compose pull`).
 4. Host-Festplattenverschlüsselung, wenn das Gerät physisch zugänglich ist.
 
 ## Datenschutz-Folgenabschätzung (Art. 35)

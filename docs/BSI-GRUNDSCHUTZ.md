@@ -39,7 +39,7 @@ Diese Übersicht ordnet die Maßnahmen in Forma den einschlägigen Bausteinen de
 | Persistente Daten | Nur `/data` und `/keys` beschreibbar, Rechte `0700` | App |
 | Health-Check | `/healthz` ohne Datenzugriff | App |
 | Schwachstellenscan | Grype in der CI; wöchentlicher Lauf für neue CVEs | App |
-| Aktualisierung | Images regelmäßig neu bauen | Betrieb |
+| Aktualisierung | Image regelmäßig aktualisieren (`docker compose pull`) | Betrieb |
 
 ## Softwareentwicklung (CON.8) und Patchmanagement (OPS.1.1.3)
 

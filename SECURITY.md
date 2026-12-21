@@ -53,6 +53,7 @@ Es gibt keine Telemetrie, keine Analytics, keine CDNs und keine Schriftarten von
 - Python-Abhängigkeiten **hash-gepinnt** (`requirements.lock`, `pip --require-hashes --only-binary`), npm über `package-lock.json` mit `--ignore-scripts`.
 - Basis-Images per Digest gepinnt; Dependabot für pip, npm, Docker und Actions. GitHub Actions sind auf Commit-SHAs gepinnt.
 - Laufzeit-Image ohne Compiler, ohne pip, ohne Node; Benutzer `10001`, schreibgeschütztes Root-Dateisystem, `cap_drop: ALL`, `no-new-privileges`, Speicher-, CPU- und PID-Limits.
+- Das veröffentlichte Image (`ghcr.io/pyzyi/forma`) baut ausschließlich die CI aus `main`, erst nachdem alle Prüfungen bestanden sind, mit dem kurzlebigen Token des Workflows. Jede Version ist zusätzlich unter `sha-<Commit>` abrufbar.
 - CI: Ruff (inkl. Bandit-Regeln), mypy strict, automatisierte Tests, Bandit, pip-audit, npm audit, svelte-check, gitleaks, CodeQL, Grype-Imagescan.
 
 ## Bekannte Grenzen

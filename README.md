@@ -1,22 +1,113 @@
-# Forma
+<p align="center">
+  <img src="docs/assets/hero.webp" alt="Forma: Dashboard auf Desktop und Handy" width="100%">
+</p>
 
-**Privates Gesundheits- und Trainings-Dashboard zum Selbsthosten**: Garmin-Gesundheitsdaten, Hevy-Krafttraining und ein optionaler KI-Coach auf Basis von Mistral. Läuft als einzelner, gehärteter Container, z. B. auf ZimaOS/CasaOS, und braucht im Leerlauf unter 100 MB RAM.
+<p align="center">
+  <a href="https://github.com/Pyzyi/Forma/actions/workflows/ci.yml"><img src="https://github.com/Pyzyi/Forma/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/Pyzyi/Forma/actions/workflows/codeql.yml"><img src="https://github.com/Pyzyi/Forma/actions/workflows/codeql.yml/badge.svg?branch=main" alt="CodeQL"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/Lizenz-MIT-30d158" alt="MIT-Lizenz"></a>
+  <img src="https://img.shields.io/badge/Docker-amd64%20%7C%20arm64-0a84ff" alt="Docker: amd64 und arm64">
+  <img src="https://img.shields.io/badge/RAM-unter%20100%20MB-32d4c4" alt="unter 100 MB RAM">
+</p>
 
-- **Heute**: Erholungs-Score (HRV, Ruhepuls, Schlaf), Schlafphasen, Body Battery, Trainingsbelastung (ACWR), Schritte, Vitalwerte und ein tägliches Coach-Briefing.
-- **Trends**: 7 Tage bis 1 Jahr für Erholung, HRV, Ruhepuls, Schlaf, Belastung, Gewicht, VO2max und mehr.
-- **Training**: alle Einheiten aus Garmin und Hevy, ohne Doppelungen. Dazu Tonnage, harte Sätze pro Muskelgruppe, Bestleistungen und e1RM-Verlauf.
-- **Coach**: Chat und Tagesbriefing über OpenRouter, nur mit Mistral-Modellen, Zero Data Retention und ausdrücklicher Einwilligung.
-- **Onboarding**: Profil, Ziele, Erfahrung und Verfügbarkeit. Werte, die Garmin liefert, werden automatisch übernommen. Manuelle Werte haben immer Vorrang und lassen sich zurücksetzen.
+<h1 align="center">Forma</h1>
 
-> Forma ist kein Medizinprodukt. Die Auswertungen dienen der Trainingssteuerung, nicht der Diagnose.
+<p align="center">
+  <strong>Dein privates Gesundheits- und Trainings-Dashboard.</strong><br>
+  Garmin-Gesundheitsdaten, Hevy-Krafttraining und ein optionaler KI-Coach – verschlüsselt auf deinem eigenen Server.
+</p>
 
-## Schnellstart (ZimaOS / CasaOS / Docker)
+<p align="center">
+  <a href="#installation">Installation</a> ·
+  <a href="#funktionen">Funktionen</a> ·
+  <a href="#sicherheit-und-datenschutz-in-kürze">Sicherheit</a> ·
+  <a href="#konfiguration">Konfiguration</a> ·
+  <a href="#entwicklung">Entwicklung</a>
+</p>
+
+## Funktionen
+
+### Heute: Wie erholt bin ich?
+
+Erholungs-Score aus HRV, Ruhepuls und Schlaf, dazu Schlafphasen, Body Battery, Trainingsbelastung (ACWR), Schritte, Vitalwerte und ein tägliches Coach-Briefing.
+
+<img src="docs/assets/heute.webp" alt="Heute-Ansicht mit Erholungs-Score und Tagesbriefing" width="100%">
+
+### Training: jede Einheit, ohne Doppelungen
+
+Forma verknüpft Hevy-Workouts mit der passenden Garmin-Einheit: Sätze und Gewichte aus Hevy, Herzfrequenz aus Garmin. Dazu Tonnage, harte Sätze pro Muskelgruppe, Bestleistungen und e1RM-Verlauf.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/training.webp" alt="Alle Einheiten aus Garmin und Hevy"></td>
+    <td width="50%"><img src="docs/assets/kraft.webp" alt="Kraft-Auswertung mit Volumen, Sätzen pro Muskel und Bestleistungen"></td>
+  </tr>
+</table>
+
+### Trends und Coach
+
+**Trends** von 7 Tagen bis 1 Jahr für Erholung, HRV, Ruhepuls, Schlaf, Belastung, Gewicht, VO2max und mehr. Der **Coach** beantwortet Fragen zu deinen Daten über OpenRouter, voreingestellt nur mit Mistral AI und Zero Data Retention, und erst nach ausdrücklicher Einwilligung.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/trends.webp" alt="Trends der letzten 30 Tage"></td>
+    <td width="50%"><img src="docs/assets/coach.webp" alt="Chat mit dem KI-Coach"></td>
+  </tr>
+</table>
+
+### Auch auf dem Handy, hell und dunkel
+
+<img src="docs/assets/mobil.webp" alt="Mobile Ansichten: Heute, Trends, Training und Coach" width="100%">
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/hell.webp" alt="Helles Design"></td>
+    <td width="50%"><img src="docs/assets/onboarding.webp" alt="Geführtes Onboarding"></td>
+  </tr>
+</table>
+
+Das **Onboarding** führt durch Verbindungen, Profil und Ziele. Werte, die Garmin liefert, werden übernommen; manuelle Werte haben immer Vorrang und lassen sich zurücksetzen.
+
+<sub>Alle Bilder zeigen den Demo-Modus mit erfundenen Daten.</sub>
+
+> Forma ist kein Medizinprodukt. Die Auswertungen dienen der Trainingssteuerung, nicht der Diagnose. Forma steht in keiner Verbindung zu Garmin, Hevy, OpenRouter oder Mistral AI.
+
+## Installation
+
+Das fertige Image (`ghcr.io/pyzyi/forma`) wird automatisch heruntergeladen, für Intel/AMD und ARM.
+
+**ZimaOS / CasaOS (Oberfläche)**
+
+1. Im Dashboard auf **+** und dann auf die Installation einer eigenen App (*Install a customized app*) gehen.
+2. **Importieren** wählen, den Inhalt der [`docker-compose.yml`](docker-compose.yml) einfügen und installieren.
+3. Den Setup-Code in den Logs des Containers `forma` ablesen.
+
+**Terminal (ZimaOS, CasaOS, jeder Docker-Host)**
 
 ```bash
-git clone <repo-url> forma && cd forma
-docker compose up -d --build
-docker compose logs forma | grep Setup-Code
+mkdir -p forma && cd forma
+curl -fsSLO https://raw.githubusercontent.com/Pyzyi/Forma/main/docker-compose.yml
+sudo docker compose up -d
+sudo docker compose logs forma | grep Setup-Code
 ```
+
+**Aktualisieren**
+
+```bash
+sudo docker compose pull && sudo docker compose up -d
+```
+
+<details>
+<summary>Selbst bauen statt herunterladen</summary>
+
+```bash
+git clone https://github.com/Pyzyi/Forma.git && cd Forma
+sudo docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+```
+
+</details>
+
+### Erste Schritte
 
 1. Öffne `http://<server-ip>:8470`.
 2. Gib den **Setup-Code** aus dem Container-Log ein und lege ein Passwort an (mindestens 12 Zeichen). Nur wer Zugriff auf die Logs hat, kann das Konto anlegen.

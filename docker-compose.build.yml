@@ -1,0 +1,10 @@
+# Build Forma from this checkout instead of downloading the published image:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+services:
+  forma-init:
+    image: forma:local
+    pull_policy: never    # built by the "forma" service below
+  forma:
+    image: forma:local
+    build: .
+    pull_policy: build

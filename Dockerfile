@@ -35,6 +35,7 @@ FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a2
 
 LABEL org.opencontainers.image.title="Forma" \
       org.opencontainers.image.description="Self-hosted health and training dashboard for Garmin and Hevy with an optional Mistral coach" \
+      org.opencontainers.image.source="https://github.com/Pyzyi/Forma" \
       org.opencontainers.image.licenses="MIT"
 
 ENV PATH="/opt/venv/bin:${PATH}" \

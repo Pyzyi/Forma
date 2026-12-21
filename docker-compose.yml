@@ -1,7 +1,8 @@
 # Forma on ZimaOS / CasaOS (or any Docker host)
 #
-#   git clone <repo> && cd forma
-#   docker compose up -d --build
+# ZimaOS app: "Install a customised app" → Import → paste this file → Install.
+# Terminal:
+#   docker compose up -d
 #   docker compose logs forma | grep Setup-Code     # one-time setup code
 #
 # Then open http://<server-ip>:8470 and finish the onboarding.
@@ -31,8 +32,7 @@ services:
   # handed over. No network, read-only root, exits immediately.
   forma-init:
     <<: *hardening
-    image: forma:latest
-    pull_policy: never    # built by the "forma" service below
+    image: ghcr.io/pyzyi/forma:latest
     user: "0:0"
     cap_add:
       - CHOWN
@@ -47,9 +47,7 @@ services:
 
   forma:
     <<: *hardening
-    image: forma:latest
-    build: .
-    pull_policy: build
+    image: ghcr.io/pyzyi/forma:latest
     container_name: forma
     depends_on:
       forma-init:
@@ -114,6 +112,11 @@ x-casaos:
     - amd64
     - arm64
   main: forma
+  icon: https://raw.githubusercontent.com/Pyzyi/Forma/main/docs/assets/icon.png
+  thumbnail: https://raw.githubusercontent.com/Pyzyi/Forma/main/docs/assets/social-preview.png
+  screenshot_link:
+    - https://raw.githubusercontent.com/Pyzyi/Forma/main/docs/assets/screenshot-1.png
+    - https://raw.githubusercontent.com/Pyzyi/Forma/main/docs/assets/screenshot-2.png
   category: Health
   author: Forma contributors
   developer: Forma contributors
