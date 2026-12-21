@@ -88,8 +88,11 @@ def auth(client: TestClient) -> dict[str, str]:
     return do_setup(client)
 
 
+DEMO_GARMIN_KEY = "demo-garmin-personal-api-key-0000"
+
+
 def connect_all(client: TestClient, headers: dict[str, str]) -> None:
-    assert client.post("/api/connections/garmin", json={"email": "user@example.org", "password": "x"}, headers=headers).status_code == 200
+    assert client.post("/api/connections/garmin", json={"api_key": DEMO_GARMIN_KEY}, headers=headers).status_code == 200
     assert client.post("/api/connections/hevy", json={"api_key": "0000-1111-2222-3333-4444"}, headers=headers).status_code == 200
 
 

@@ -23,25 +23,32 @@ class FakeSession:
     def __init__(self, fail_on: set[str] | None = None, activities: list[Any] | None = None) -> None:
         self.fail_on = fail_on or set()
         self.partial_on: set[str] = set()  # days where one Garmin call fails silently
-        self.failed_calls = 0
-        self.days: list[str] = []
+        self.fetched: list[str] = []  # every day requested, in request order (newest first per range)
+        self.ranges: list[tuple[str, str]] = []
         self.activity_spans: list[tuple[str, str]] = []
+        self.closed = False
         self._activities = activities or []
 
-    def export_tokens(self) -> str:
-        return '{"refreshed": true}'
+    def close(self) -> None:
+        self.closed = True
 
     def profile(self) -> dict[str, Any]:
-        return {"height_cm": 180.0, "weight_kg": 80.0}
+        return {"vo2max": 50.0, "max_hr": 190}
 
-    def day(self, day: str, extended: bool) -> dict[str, Any]:
-        if day in self.fail_on:
+    def days_of(self, start: str, end: str) -> list[str]:
+        s, e = date.fromisoformat(start), date.fromisoformat(end)
+        return [(e - timedelta(days=i)).isoformat() for i in range((e - s).days + 1)]
+
+    def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]:
+        requested = self.days_of(start, end)
+        if self.fail_on & set(requested):
             raise IntegrationError("rate limited", rate_limited=True)
-        self.days.append(day)
-        if day in self.partial_on:
-            self.failed_calls += 1
-            return {"sleep": {"total_s": 25_000}}
-        return {"resting_hr": 50, "steps": 1000}
+        self.ranges.append((start, end))
+        self.fetched += requested
+        out = {}
+        for d in requested:
+            out[d] = {"sleep": {"total_s": 25_000}} if d in self.partial_on else {"resting_hr": 50, "steps": 1000}
+        return out, not (self.partial_on & set(requested))
 
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]:
         self.activity_spans.append((start, end))
@@ -113,21 +120,39 @@ def days_back(*offsets: int) -> list[str]:
 
 
 def test_first_run_fetches_whole_backfill_once(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     assert engine(store, integ).run()
-    fetched = integ.garmin.current.days
+    fetched = integ.garmin.current.fetched
     assert fetched == days_back(*range(10))
     assert len(set(fetched)) == len(fetched)
     assert store.get_sync_state("garmin")["cursor"] == days_back(9)[0]
     assert len(store.get_daily_range("1900-01-01", "2999-01-01")) == 10
     # Activities cover the whole fetched span.
     assert integ.garmin.current.activity_spans == [(days_back(9)[0], TODAY.isoformat())]
-    # Refreshed tokens are persisted, encrypted.
-    assert store.get_secret("garmin_tokens") == '{"refreshed": true}'
+    # One range request per chunk instead of one request per day.
+    assert integ.garmin.current.ranges == [(days_back(9)[0], TODAY.isoformat())]
+    assert integ.garmin.current.closed
 
 
+@pytest.fixture
+def small_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.sync.CHUNK_DAYS", 3)
+
+
+def test_days_are_fetched_in_ranges(store: Store, integ: FakeIntegrations) -> None:
+    store.set_secret("garmin_api_key", "k")
+    assert engine(store, integ, backfill=60).run()
+    assert integ.garmin.current.ranges == [
+        (days_back(27)[0], days_back(0)[0]),
+        (days_back(55)[0], days_back(28)[0]),
+        (days_back(59)[0], days_back(56)[0]),
+    ]
+    assert integ.garmin.current.fetched == days_back(*range(60))
+
+
+@pytest.mark.usefixtures("small_chunks")
 def test_backfill_resumes_after_error(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     sync = engine(store, integ)
     integ.garmin.current = FakeSession(fail_on=set(days_back(6)))
     sync.run()
@@ -135,56 +160,57 @@ def test_backfill_resumes_after_error(store: Store, integ: FakeIntegrations) -> 
     state = store.get_sync_state("garmin")
     assert state["cursor"] == days_back(5)[0]
     assert state["last_success"] is None
-    assert integ.garmin.current.days == days_back(0, 1, 2, 3, 4, 5)
+    assert integ.garmin.current.fetched == days_back(0, 1, 2, 3, 4, 5)
 
     integ.garmin.current = FakeSession()
     sync.run()
-    assert integ.garmin.current.days == days_back(0, 1, 2, 6, 7, 8, 9)
+    assert integ.garmin.current.fetched == days_back(0, 1, 2, 6, 7, 8, 9)
     assert store.get_sync_state("garmin")["cursor"] == days_back(9)[0]
     assert store.get_sync_state("garmin")["last_error"] is None
     assert len(store.get_daily_range("1900-01-01", "2999-01-01")) == 10
 
     integ.garmin.current = FakeSession()
     sync.run()
-    assert integ.garmin.current.days == days_back(0, 1, 2)
+    assert integ.garmin.current.fetched == days_back(0, 1, 2)
 
 
+@pytest.mark.usefixtures("small_chunks")
 def test_error_in_recent_phase_of_first_run(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     sync = engine(store, integ)
     integ.garmin.current = FakeSession(fail_on=set(days_back(1)))
     sync.run()
-    assert store.get_sync_state("garmin")["cursor"] == TODAY.isoformat()
+    assert store.get_sync_state("garmin")["cursor"] is None  # the first range failed as a whole
     integ.garmin.current = FakeSession()
     sync.run()
-    assert integ.garmin.current.days == days_back(*range(10))
+    assert integ.garmin.current.fetched == days_back(*range(10))
 
 
 def test_long_offline_gap_refetches_missed_days(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     sync = engine(store, integ, backfill=90)
     store.update_sync_state("garmin", cursor=days_back(89)[0], last_success=now() - 30 * 86400)
     sync.run()
-    assert integ.garmin.current.days == days_back(*range(32))
+    assert integ.garmin.current.fetched == days_back(*range(32))
 
 
 def test_gap_longer_than_backfill_is_bounded(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     sync = engine(store, integ, backfill=10)
     store.update_sync_state("garmin", cursor=days_back(9)[0], last_success=now() - 400 * 86400)
     sync.run()
-    assert integ.garmin.current.days == days_back(*range(10))
+    assert integ.garmin.current.fetched == days_back(*range(10))
 
 
 def test_increased_backfill_extends_history(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     store.update_sync_state("garmin", cursor=days_back(9)[0], last_success=now())
     engine(store, integ, backfill=14).run()
-    assert integ.garmin.current.days == days_back(0, 1, 2, 10, 11, 12, 13)
+    assert integ.garmin.current.fetched == days_back(0, 1, 2, 10, 11, 12, 13)
 
 
 def test_garmin_auth_error_is_flagged(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
 
     class Broken(FakeGarmin):
         def session(self, tokens: str) -> FakeSession:
@@ -198,7 +224,7 @@ def test_garmin_auth_error_is_flagged(store: Store, integ: FakeIntegrations) -> 
 
 
 def test_unexpected_exception_does_not_kill_run(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     store.set_secret("hevy_api_key", "k" * 20)
 
     class Crashing(FakeSession):
@@ -213,21 +239,25 @@ def test_unexpected_exception_does_not_kill_run(store: Store, integ: FakeIntegra
     assert store.get_activity("hevy:w1") is not None
 
 
-def test_disconnect_during_sync_does_not_resurrect_tokens(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+@pytest.mark.usefixtures("small_chunks")
+def test_disconnect_during_sync_stops_fetching(store: Store, integ: FakeIntegrations) -> None:
+    store.set_secret("garmin_api_key", "k")
 
     class Disconnecting(FakeSession):
-        def weighins(self, start: str, end: str) -> list[tuple[str, str, dict[str, Any]]]:
-            store.delete_secret("garmin_tokens")  # user clicks "disconnect" mid-sync
-            return []
+        def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]:
+            store.delete_secret("garmin_api_key")  # user clicks "disconnect" mid-sync
+            return super().days(start, end)
 
-    integ.garmin.current = Disconnecting()
+    session = Disconnecting()
+    integ.garmin.current = session
     engine(store, integ).run()
-    assert not store.has_secret("garmin_tokens")
+    assert not store.has_secret("garmin_api_key")
+    assert len(session.ranges) == 1 and session.activity_spans == []
+    assert session.closed
 
 
 def test_concurrent_run_is_rejected(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     sync = engine(store, integ)
     entered, release = threading.Event(), threading.Event()
 
@@ -381,7 +411,7 @@ def test_retention_ignores_invalid_or_disabled(store: Store, integ: FakeIntegrat
 
 
 def test_incomplete_day_is_retried_and_merged(store: Store, integ: FakeIntegrations) -> None:
-    store.set_secret("garmin_tokens", "{}")
+    store.set_secret("garmin_api_key", "{}")
     sync = engine(store, integ)
     assert sync.run()  # complete history
     yesterday = days_back(1)[0]
@@ -399,7 +429,7 @@ def test_incomplete_day_is_retried_and_merged(store: Store, integ: FakeIntegrati
     # Next run fetches the incomplete days again even though the cursor passed them.
     integ.garmin.current = FakeSession()
     assert sync.run()
-    assert yesterday in integ.garmin.current.days
+    assert yesterday in integ.garmin.current.fetched
     assert store.get_sync_state("garmin_retry")["cursor"] == ""
 
 

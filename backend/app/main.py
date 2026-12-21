@@ -30,11 +30,8 @@ log = logging.getLogger("forma")
 def _configure_logging(level: str) -> None:
     logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     # Third-party libraries log request URLs/bodies at DEBUG/INFO – keep them quiet.
-    for noisy in ("httpx", "httpcore", "curl_cffi", "urllib3"):
+    for noisy in ("httpx", "httpcore"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
-    # garminconnect includes account identifiers in its error messages; our
-    # connector reports failures itself without personal data.
-    logging.getLogger("garminconnect").setLevel(logging.CRITICAL)
 
 
 async def _scheduler(ctx: AppContext) -> None:

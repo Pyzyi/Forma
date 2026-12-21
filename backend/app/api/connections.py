@@ -22,21 +22,14 @@ _models_lock = threading.Lock()
 MODELS_TTL_S = 6 * 3600
 
 
-class GarminLogin(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    email: str = Field(min_length=3, max_length=254, pattern=r"^[^\s@]+@[^\s@]+\.[^\s@]+$")
-    password: str = Field(min_length=1, max_length=256)
-
-
-class GarminMfa(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    ticket: str = Field(min_length=8, max_length=64)
-    code: str = Field(min_length=4, max_length=10, pattern=r"^[0-9]+$")
-
-
 class ApiKey(BaseModel):
     model_config = ConfigDict(extra="forbid")
     api_key: str = Field(min_length=8, max_length=256)
+
+
+class GarminKey(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    api_key: str = Field(min_length=16, max_length=1024)
 
 
 def _integration_error(exc: IntegrationError) -> HTTPException:
@@ -67,53 +60,49 @@ def _source_state(ctx: Ctx, source: str, secret: str) -> dict[str, Any]:
 def connections(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     settings = ctx.store.get_settings()
     return {
-        "garmin": _source_state(ctx, "garmin", "garmin_tokens"),
+        "garmin": {
+            **_source_state(ctx, "garmin", "garmin_api_key"),
+            "key_expires_at": ctx.integrations.garmin.key_expires_at(),
+        },
         "hevy": _source_state(ctx, "hevy", "hevy_api_key"),
         "openrouter": {"connected": ctx.store.has_secret("openrouter_api_key"), "model": settings.get("ai_model")},
     }
 
 
-def _store_garmin(ctx: Ctx, tokens: str) -> list[str]:
-    ctx.store.set_secret("garmin_tokens", tokens)
-    ctx.store.update_sync_state("garmin", last_error=None)
-    ctx.store.audit("connection.garmin_connected")
-    # Pull the device profile right away so onboarding only asks for what is missing.
+def _detect_garmin_profile(ctx: Ctx, key: str) -> list[str]:
+    """Pull what Garmin knows right away, so onboarding only asks for the rest."""
     try:
-        profile = ctx.integrations.garmin.session(tokens).profile()
-        ctx.profile.apply_synced(profile, "garmin")
-        return sorted(profile)
+        session = ctx.integrations.garmin.session(key)
+        try:
+            profile = session.profile()
+        finally:
+            session.close()
     except IntegrationError:
         return []
+    ctx.profile.apply_synced(profile, "garmin")
+    return sorted(profile)
 
 
 @router.post("/connections/garmin")
-async def connect_garmin(body: GarminLogin, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+async def connect_garmin(body: GarminKey, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     _limit()
+    key = body.api_key.strip()
     try:
-        result = await run_in_threadpool(ctx.integrations.garmin.login, body.email.strip(), body.password)
+        await run_in_threadpool(ctx.integrations.garmin.validate, key)
     except IntegrationError as exc:
         ctx.store.audit("connection.garmin_failed")
         raise _integration_error(exc) from exc
-    if result.mfa_ticket:
-        return {"status": "mfa_required", "ticket": result.mfa_ticket}
-    detected = await run_in_threadpool(_store_garmin, ctx, result.tokens or "")
-    return {"status": "connected", "detected": detected}
-
-
-@router.post("/connections/garmin/mfa")
-async def garmin_mfa(body: GarminMfa, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
-    _limit()
-    try:
-        result = await run_in_threadpool(ctx.integrations.garmin.complete_mfa, body.ticket, body.code)
-    except IntegrationError as exc:
-        raise _integration_error(exc) from exc
-    detected = await run_in_threadpool(_store_garmin, ctx, result.tokens or "")
+    ctx.store.set_secret("garmin_api_key", key)
+    ctx.store.update_sync_state("garmin", last_error=None)
+    ctx.store.audit("connection.garmin_connected")
+    detected = await run_in_threadpool(_detect_garmin_profile, ctx, key)
     return {"status": "connected", "detected": detected}
 
 
 @router.delete("/connections/garmin")
 def disconnect_garmin(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
-    ctx.store.delete_secret("garmin_tokens")
+    ctx.store.delete_secret("garmin_api_key")
+    ctx.integrations.garmin.forget_token()
     ctx.store.reset_sync_state("garmin")
     ctx.store.reset_sync_state("garmin_retry")
     ctx.store.audit("connection.garmin_disconnected")

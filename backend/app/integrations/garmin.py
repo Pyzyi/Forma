@@ -1,31 +1,58 @@
-"""Garmin Connect integration.
+"""Garmin Connect integration via Garmin's official *Personal API*.
 
-Garmin does not issue personal API keys (its official Health API is only
-available to approved companies). This module therefore uses the maintained
-open-source ``garminconnect`` library:
+https://developer.garmin.com/gc-developer-program/personal/personal-api/
 
-* The Garmin password is used exactly once to obtain OAuth tokens and is never
-  stored. The library itself also drops it from memory after login.
-* Only the OAuth token bundle is persisted – encrypted (see ``Store.set_secret``).
-* Pending MFA logins are held in memory only, with a short expiry.
+* The user creates a personal API key in Garmin Connect (Settings → Personal
+  API Token). Keys expire after 30 days to one year and can be revoked there.
+* Forma stores only that key – encrypted (see ``Store.set_secret``). The
+  Garmin password is never seen. No unofficial library is involved.
+* The key is exchanged for a short-lived bearer token (JWT, ≤ 24 h). The token
+  lives in memory only and is re-issued when it is about to expire.
+* Upstream responses are untrusted: size-capped, type-checked and reduced to
+  the few fields the app uses (data minimisation) before anything is stored.
 """
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import logging
-import secrets
+import re
 import threading
 import time
-from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
+
+import httpx
 
 from .base import IntegrationError, as_dict, as_list, day_str, dig, integer, num, prune, text
 
 log = logging.getLogger(__name__)
 
-_CALL_DELAY_S = 0.25  # be polite to Garmin; avoids 429 during backfill
-MFA_TTL_S = 300
+BASE_URLS = {
+    "global": "https://personal.connectapi.garmin.com",
+    "cn": "https://personal.connectapi.garmin.cn",
+}
+TOKEN_PATH = "/personalapitoken-service/personal-api/personal-api-key/token"  # noqa: S105  # nosec B105 - URL path
+
+# The key is sent in an HTTP header: printable ASCII only, no whitespace.
+API_KEY_RE = re.compile(r"^[\x21-\x7e]{16,1024}$")
+JWT_RE = re.compile(r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*$")
+MAX_TOKEN_LEN = 16_384
+TOKEN_MAX_LIFETIME_S = 24 * 3600
+TOKEN_REFRESH_MARGIN_S = 3600  # re-issue tokens that expire within the hour
+MIN_REISSUE_INTERVAL_S = 600
+
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+CHUNK_DAYS = 28  # the sleep range endpoint allows at most 31 days
+WEIGHT_CHUNK_DAYS = 364  # documented maximum of the weight range endpoint
+ACTIVITY_PAGE_SIZE = 99  # documented default page size
+MAX_ACTIVITY_PAGES = 200
+CALL_DELAY_S = 0.2  # be polite to Garmin; avoids 429 during backfill
+
+STRENGTH_TYPES = {"strength_training", "indoor_strength", "hiit", "fitness_equipment"}
 
 
 # ---------------------------------------------------------------------------
@@ -34,7 +61,7 @@ MFA_TTL_S = 300
 
 
 def _kg(value: Any) -> float | None:
-    """Garmin reports weight in grams in most endpoints."""
+    """Weight in kilograms; older Garmin endpoints reported grams."""
     v = num(value, 0, 500_000)
     if v is None or v == 0:
         return None
@@ -42,65 +69,63 @@ def _kg(value: Any) -> float | None:
     return round(kg, 2) if 20 <= kg <= 400 else None
 
 
-def normalize_profile(info: dict[str, Any] | None) -> dict[str, Any]:
-    birth = text(dig(info, "userInfo", "birthDate"), 10)
-    if birth:
-        try:
-            date.fromisoformat(birth)
-        except ValueError:
-            birth = None
-    gender = text(dig(info, "userInfo", "genderType"), 10)
-    sex = {"MALE": "male", "FEMALE": "female"}.get((gender or "").upper())
-    height = num(dig(info, "biometricProfile", "height"), 80, 260)
-    return prune(
-        {
-            "birth_date": birth,
-            "sex": sex,
-            "height_cm": round(height, 1) if height else None,
-            "weight_kg": _kg(dig(info, "biometricProfile", "weight")),
-            "vo2max": num(dig(info, "biometricProfile", "vo2Max"), 10, 100),
-            "lactate_threshold_hr": integer(dig(info, "biometricProfile", "lactateThresholdHeartRate"), 60, 230),
-        }
-    )
-
-
-def normalize_summary(s: dict[str, Any] | None) -> dict[str, Any]:
+def normalize_summary(s: Any) -> dict[str, Any]:
+    """One entry of ``/usersummary-service/v2/dailysummaries``."""
     s = as_dict(s)
+    move, cal, hr = as_dict(s.get("movement")), as_dict(s.get("calories")), as_dict(s.get("heartRate"))
+    steps, bb = as_dict(move.get("steps")), as_dict(s.get("bodyBattery"))
+    intensity, stress = as_dict(s.get("intensityMinutes")), as_dict(s.get("stress"))
     return prune(
         {
-            "steps": integer(s.get("totalSteps"), 0, 300_000),
-            "step_goal": integer(s.get("dailyStepGoal"), 0, 300_000),
-            "distance_m": integer(s.get("totalDistanceMeters"), 0, 1_000_000),
-            "calories_total": integer(s.get("totalKilocalories"), 0, 20_000),
-            "calories_active": integer(s.get("activeKilocalories"), 0, 20_000),
-            "floors": integer(s.get("floorsAscended"), 0, 2_000),
-            "resting_hr": integer(s.get("restingHeartRate"), 25, 150),
-            "min_hr": integer(s.get("minHeartRate"), 20, 200),
-            "max_hr": integer(s.get("maxHeartRate"), 40, 240),
-            "stress_avg": integer(s.get("averageStressLevel"), 0, 100),
-            "body_battery_high": integer(s.get("bodyBatteryHighestValue"), 0, 100),
-            "body_battery_low": integer(s.get("bodyBatteryLowestValue"), 0, 100),
-            "body_battery_latest": integer(s.get("bodyBatteryMostRecentValue"), 0, 100),
-            "body_battery_charged": integer(s.get("bodyBatteryChargedValue"), 0, 100),
-            "body_battery_drained": integer(s.get("bodyBatteryDrainedValue"), 0, 100),
-            "intensity_min_moderate": integer(s.get("moderateIntensityMinutes"), 0, 1440),
-            "intensity_min_vigorous": integer(s.get("vigorousIntensityMinutes"), 0, 1440),
-            "spo2_avg": integer(s.get("averageSpo2"), 50, 100),
-            "respiration_avg": num(s.get("avgWakingRespirationValue"), 4, 60),
+            "steps": integer(steps.get("value"), 0, 300_000),
+            "step_goal": integer(steps.get("goal"), 0, 300_000),
+            "distance_m": integer(steps.get("distanceInMeters"), 0, 1_000_000),
+            "calories_total": integer(cal.get("burnedTotal"), 0, 20_000),
+            "calories_active": integer(cal.get("burnedActive"), 0, 20_000),
+            "floors": integer(dig(move, "floorsAscended", "value"), 0, 2_000),
+            "resting_hr": integer(hr.get("restingValue"), 25, 150),
+            "min_hr": integer(hr.get("minValue"), 20, 200),
+            "max_hr": integer(hr.get("maxValue"), 40, 240),
+            "stress_avg": integer(stress.get("avgLevel"), 0, 100),
+            "body_battery_high": integer(bb.get("maxValue"), 0, 100),
+            "body_battery_low": integer(bb.get("minValue"), 0, 100),
+            "body_battery_latest": integer(bb.get("latestValue"), 0, 100),
+            "body_battery_charged": integer(bb.get("chargedValue"), 0, 100),
+            "body_battery_drained": integer(bb.get("drainedValue"), 0, 100),
+            "intensity_min_moderate": integer(intensity.get("moderate"), 0, 1440),
+            "intensity_min_vigorous": integer(intensity.get("vigorous"), 0, 1440),
+            "spo2_avg": integer(dig(s, "pulseOx", "avgValue"), 50, 100),
+            "respiration_avg": num(dig(s, "respiration", "avgValue"), 4, 60),
         }
     )
 
 
-def _local_iso(ms: Any) -> str | None:
-    v = num(ms, 0, 4_102_444_800_000)
+def _local_iso(value: Any) -> str | None:
+    """A *Local timestamp as 'YYYY-MM-DDTHH:MM' wall-clock time.
+
+    Garmin sends either epoch milliseconds that encode local wall-clock time as
+    if it were UTC, or an ISO date-time string without offset.
+    """
+    if isinstance(value, str):
+        s = text(value, 40)
+        if not s:
+            return None
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "").replace(" ", "T"))
+        except ValueError:
+            return None
+        return dt.strftime("%Y-%m-%dT%H:%M")
+    v = num(value, 0, 4_102_444_800_000)
     if v is None:
         return None
-    # Garmin's *Local timestamps encode wall-clock time as if it were UTC.
     return datetime.fromtimestamp(v / 1000, tz=UTC).strftime("%Y-%m-%dT%H:%M")
 
 
-def normalize_sleep(d: dict[str, Any] | None) -> dict[str, Any]:
-    dto = as_dict(dig(d, "dailySleepDTO"))
+def normalize_sleep(d: Any) -> dict[str, Any]:
+    """A ``DailySleepDTO`` (also accepts the legacy ``{"dailySleepDTO": …}`` wrapper)."""
+    dto = as_dict(d)
+    if isinstance(dto.get("dailySleepDTO"), dict):
+        dto = dto["dailySleepDTO"]
     return prune(
         {
             "total_s": integer(dto.get("sleepTimeSeconds"), 0, 86_400),
@@ -116,8 +141,11 @@ def normalize_sleep(d: dict[str, Any] | None) -> dict[str, Any]:
     )
 
 
-def normalize_hrv(d: dict[str, Any] | None) -> dict[str, Any]:
-    s = as_dict(dig(d, "hrvSummary"))
+def normalize_hrv(d: Any) -> dict[str, Any]:
+    """A ``HrvSummaryDTO`` (also accepts ``{"hrvSummary": …}``)."""
+    s = as_dict(d)
+    if isinstance(s.get("hrvSummary"), dict):
+        s = s["hrvSummary"]
     status = text(s.get("status"), 20)
     return prune(
         {
@@ -130,33 +158,25 @@ def normalize_hrv(d: dict[str, Any] | None) -> dict[str, Any]:
     )
 
 
-def normalize_readiness(d: Any) -> dict[str, Any]:
-    entry = d[0] if isinstance(d, list) and d else d if isinstance(d, dict) else {}
-    level = text(dig(entry, "level"), 20)
-    return prune(
-        {
-            "score": integer(dig(entry, "score"), 0, 100),
-            "level": level.lower() if level else None,
-        }
-    )
+def normalize_vo2max(item: Any) -> tuple[str, float] | None:
+    """One ``MaxMetDTO`` → (day, generic VO2max)."""
+    generic = as_dict(dig(item, "generic"))
+    day = day_str(generic.get("calendarDate"))
+    value = num(generic.get("vo2MaxPreciseValue"), 10, 100) or num(generic.get("vo2MaxValue"), 10, 100)
+    if not day or value is None:
+        return None
+    return day, round(value, 1)
 
 
-def normalize_training_status(d: dict[str, Any] | None) -> dict[str, Any]:
-    devices = dig(d, "mostRecentTrainingStatus", "latestTrainingStatusData")
-    entry: dict[str, Any] = {}
-    if isinstance(devices, dict) and devices:
-        values = [v for v in devices.values() if isinstance(v, dict)]
-        primary = [v for v in values if v.get("primaryTrainingDevice")]
-        entry = (primary or values or [{}])[0]
-    load = as_dict(entry.get("acuteTrainingLoadDTO"))
-    phrase = text(entry.get("trainingStatusFeedbackPhrase"), 60)
+def normalize_hr_zones(zones: Any) -> dict[str, Any]:
+    """Max HR and lactate threshold HR from the heart-rate zone settings."""
+    entries = [z for z in as_list(zones) if isinstance(z, dict)]
+    default = [z for z in entries if z.get("sport") == "DEFAULT"]
+    entry = (default or entries or [{}])[0]
     return prune(
         {
-            "status": phrase.lower() if phrase else None,
-            "acute_load": integer(load.get("dailyTrainingLoadAcute"), 0, 10_000),
-            "chronic_load": integer(load.get("dailyTrainingLoadChronic"), 0, 10_000),
-            "acwr": num(load.get("dailyAcuteChronicWorkloadRatio"), 0, 10),
-            "vo2max": num(dig(d, "mostRecentVO2Max", "generic", "vo2MaxPreciseValue"), 10, 100),
+            "max_hr": integer(entry.get("maxHeartRateUsed"), 120, 230),
+            "lactate_threshold_hr": integer(entry.get("lactateThresholdHeartRateUsed"), 80, 220),
         }
     )
 
@@ -171,10 +191,9 @@ def _parse_gmt(value: Any) -> int | None:
         return None
 
 
-STRENGTH_TYPES = {"strength_training", "indoor_strength", "hiit", "fitness_equipment"}
-
-
-def normalize_activity(a: dict[str, Any]) -> tuple[str, int, dict[str, Any]] | None:
+def normalize_activity(a: Any) -> tuple[str, int, dict[str, Any]] | None:
+    """One ``SummarizedActivityDTO``. GPS, comments, likes etc. are dropped."""
+    a = as_dict(a)
     activity_id = integer(a.get("activityId"), 0, 10**15)
     start_ts = _parse_gmt(a.get("startTimeGMT"))
     if activity_id is None or start_ts is None:
@@ -202,17 +221,19 @@ def normalize_activity(a: dict[str, Any]) -> tuple[str, int, dict[str, Any]] | N
     return f"garmin:{activity_id}", start_ts, payload
 
 
-def normalize_weighins(d: dict[str, Any] | None) -> list[tuple[str, str, dict[str, Any]]]:
+def normalize_weighins(items: Any) -> list[tuple[str, str, dict[str, Any]]]:
+    """``DateWeightDTO`` entries (also accepts the legacy ``dateWeightList`` wrapper)."""
+    if isinstance(items, dict):
+        items = items.get("dateWeightList")
     out = []
-    for item in as_list(dig(d, "dateWeightList")):
+    for item in as_list(items):
         if not isinstance(item, dict):
             continue
         day = day_str(item.get("calendarDate"))
         weight = _kg(item.get("weight"))
         if not day or weight is None:
             continue
-        sample = integer(item.get("samplePk") or item.get("date"), 0, 10**15) or 0
-        muscle = _kg(item.get("muscleMass"))
+        sample = integer(item.get("samplePk") or item.get("timestampGMT") or item.get("date"), 0, 10**15) or 0
         out.append(
             (
                 f"garmin:{day}:{sample}",
@@ -221,7 +242,6 @@ def normalize_weighins(d: dict[str, Any] | None) -> list[tuple[str, str, dict[st
                     {
                         "weight_kg": weight,
                         "fat_percent": num(item.get("bodyFat"), 2, 70),
-                        "muscle_mass_kg": muscle,
                         "bmi": num(item.get("bmi"), 10, 80),
                     }
                 ),
@@ -230,139 +250,269 @@ def normalize_weighins(d: dict[str, Any] | None) -> list[tuple[str, str, dict[st
     return out
 
 
+def _jwt_expiry(token: str) -> float | None:
+    """The ``exp`` claim of a JWT. The signature is not ours to verify – the
+    value only decides when to ask Garmin for a fresh token."""
+    try:
+        part = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+    except (IndexError, ValueError, TypeError):
+        return None
+    return num(claims.get("exp") if isinstance(claims, dict) else None, 0, 4_102_444_800)
+
+
 # ---------------------------------------------------------------------------
 # Client
 # ---------------------------------------------------------------------------
 
 
 class GarminSession(Protocol):
-    # Calls that failed and were skipped (a day fetched meanwhile may be incomplete).
-    failed_calls: int
-
-    def export_tokens(self) -> str: ...
     def profile(self) -> dict[str, Any]: ...
-    def day(self, day: str, extended: bool) -> dict[str, Any]: ...
+    def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]: ...
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]: ...
     def weighins(self, start: str, end: str) -> list[tuple[str, str, dict[str, Any]]]: ...
+    def close(self) -> None: ...
 
 
-@dataclass
-class LoginResult:
-    tokens: str | None = None
-    mfa_ticket: str | None = None
+class _SoftError(Exception):
+    """A single call failed; the sync continues and retries that span later."""
 
 
-def _translate(exc: Exception) -> IntegrationError:
-    from garminconnect import (
-        GarminConnectAuthenticationError,
-        GarminConnectTooManyRequestsError,
-    )
+def _iso(day: str) -> str:
+    """Only well-formed calendar dates ever reach a URL path."""
+    return date.fromisoformat(day).isoformat()
 
-    if isinstance(exc, GarminConnectAuthenticationError):
-        return IntegrationError("Garmin-Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.", auth=True)
-    if isinstance(exc, GarminConnectTooManyRequestsError):
-        return IntegrationError("Garmin begrenzt gerade die Anfragen. Später erneut versuchen.", rate_limited=True)
-    return IntegrationError("Garmin Connect ist momentan nicht erreichbar.")
+
+def _date_chunks(start: str, end: str, size: int) -> list[tuple[str, str]]:
+    s, e = date.fromisoformat(start), date.fromisoformat(end)
+    out = []
+    while s <= e:
+        chunk_end = min(e, s + timedelta(days=size - 1))
+        out.append((s.isoformat(), chunk_end.isoformat()))
+        s = chunk_end + timedelta(days=1)
+    return out
 
 
 class _LiveSession:
-    def __init__(self, tokens: str) -> None:
-        from garminconnect import Garmin
-
-        self._api = Garmin()
+    def __init__(self, connector: GarminConnector, api_key: str) -> None:
+        self._connector = connector
+        self._api_key = api_key
+        self._http = connector.http_client()
         self.failed_calls = 0
-        try:
-            self._api.login(tokenstore=tokens)
-        except Exception as exc:  # library raises several unrelated types
-            raise _translate(exc) from exc
 
-    def _call(self, fn: Any, *args: Any) -> Any:
-        time.sleep(_CALL_DELAY_S)
+    def close(self) -> None:
+        self._http.close()
+
+    # -- transport -----------------------------------------------------------
+    def _request(self, path: str, params: dict[str, Any] | None, token: str) -> tuple[int, bytes]:
         try:
-            return fn(*args)
-        except Exception as exc:
-            err = _translate(exc)
-            if err.auth or err.rate_limited:
-                raise err from exc
-            log.info("Garmin call %s failed: %s", getattr(fn, "__name__", "?"), type(exc).__name__)
+            with self._http.stream(
+                "GET", path, params=params, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"}
+            ) as resp:
+                raw = bytearray()
+                for chunk in resp.iter_bytes():
+                    raw += chunk
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        raise _SoftError("response too large")
+                return resp.status_code, bytes(raw)
+        except httpx.TimeoutException as exc:
+            raise _SoftError("timeout") from exc
+        except httpx.HTTPError as exc:
+            raise IntegrationError("Garmin Connect ist momentan nicht erreichbar.") from exc
+
+    def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        status, raw = self._request(path, params, self._connector.token(self._api_key))
+        if status == 401:  # token revoked or expired early – re-issue once
+            status, raw = self._request(path, params, self._connector.token(self._api_key, force=True))
+            if status == 401:
+                raise IntegrationError(GarminConnector.AUTH_MESSAGE, auth=True)
+        if status == 429:
+            raise IntegrationError("Garmin begrenzt gerade die Anfragen. Später erneut versuchen.", rate_limited=True)
+        if status in (204, 404) or (status == 200 and not raw):
+            return None
+        if status != 200:
+            raise _SoftError(f"status {status}")
+        try:
+            return json.loads(raw)
+        except ValueError as exc:
+            raise _SoftError("invalid json") from exc
+
+    def _call(self, path: str, params: dict[str, Any] | None = None) -> Any:
+        time.sleep(CALL_DELAY_S)
+        try:
+            return self._get(path, params)
+        except _SoftError as exc:
+            log.info("Garmin call %s failed: %s", path.split("/", 2)[1] if "/" in path else "?", exc)
             self.failed_calls += 1
             return None
 
-    def export_tokens(self) -> str:
-        return str(self._api.client.dumps())
-
+    # -- data ----------------------------------------------------------------
     def profile(self) -> dict[str, Any]:
-        return normalize_profile(self._call(self._api.get_personal_information))
+        out = normalize_hr_zones(self._call("/biometric-service/heartRateZones/v2", {"generateDefaults": "false"}))
+        end = date.today()
+        start = end - timedelta(days=CHUNK_DAYS * 2)
+        vo2 = [v for v in (normalize_vo2max(i) for i in as_list(self._call(f"/metrics-service/metrics/maxmet/daily/{start}/{end}"))) if v]
+        if vo2:
+            out["vo2max"] = max(vo2)[1]  # most recent day
+        return out
 
-    def day(self, day: str, extended: bool) -> dict[str, Any]:
-        payload: dict[str, Any] = normalize_summary(self._call(self._api.get_user_summary, day))
-        sleep = normalize_sleep(self._call(self._api.get_sleep_data, day))
-        hrv = normalize_hrv(self._call(self._api.get_hrv_data, day))
-        if sleep:
-            payload["sleep"] = sleep
-        if hrv:
-            payload["hrv"] = hrv
-        if extended:
-            readiness = normalize_readiness(self._call(self._api.get_training_readiness, day))
-            status = normalize_training_status(self._call(self._api.get_training_status, day))
-            if readiness:
-                payload["readiness"] = readiness
-            if status:
-                payload["training_status"] = status
-        return payload
+    def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]:
+        """Daily metrics for an inclusive range of at most ``CHUNK_DAYS`` days.
+
+        Returns the payload per day and whether every call succeeded.
+        """
+        start, end = _iso(start), _iso(end)
+        before = self.failed_calls
+        out: dict[str, dict[str, Any]] = {}
+
+        def put(day: Any, key: str | None, value: Any) -> None:
+            d = day_str(day)
+            if not d or not start <= d <= end or not value:
+                return
+            if key is None:
+                out.setdefault(d, {}).update(value)
+            else:
+                out.setdefault(d, {})[key] = value
+
+        summaries = self._call("/usersummary-service/v2/dailysummaries", {"startDate": start, "endDate": end})
+        for s in as_list(dig(summaries, "data")):
+            put(dig(s, "calendarDate"), None, normalize_summary(s))
+        sleep = self._call("/sleep-service/sleep/dailySleepSummariesByDate", {"startDate": start, "endDate": end})
+        for s in as_list(sleep):
+            put(dig(s, "calendarDate"), "sleep", normalize_sleep(s))
+        hrv = self._call(f"/hrv-service/hrv/daily/{start}/{end}")
+        for s in as_list(dig(hrv, "hrvSummaries")):
+            put(dig(s, "calendarDate"), "hrv", normalize_hrv(s))
+        for item in as_list(self._call(f"/metrics-service/metrics/maxmet/daily/{start}/{end}")):
+            if v := normalize_vo2max(item):
+                put(v[0], "vo2max", v[1])
+        return out, self.failed_calls == before
 
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]:
-        raw = self._call(self._api.get_activities_by_date, start, end) or []
-        return [n for a in raw if isinstance(a, dict) and (n := normalize_activity(a))]
+        start, end = _iso(start), _iso(end)
+        out: list[tuple[str, int, dict[str, Any]]] = []
+        for page in range(MAX_ACTIVITY_PAGES):
+            items = as_list(
+                self._call(
+                    "/activitylist-service/activities/search/activities",
+                    {
+                        "start": page * ACTIVITY_PAGE_SIZE,
+                        "limit": ACTIVITY_PAGE_SIZE,
+                        "startDate": start,
+                        "endDate": end,
+                        "sortOrder": "asc",
+                    },
+                )
+            )
+            out.extend(n for a in items if (n := normalize_activity(a)))
+            if len(items) < ACTIVITY_PAGE_SIZE:
+                break
+        return out
 
     def weighins(self, start: str, end: str) -> list[tuple[str, str, dict[str, Any]]]:
-        return normalize_weighins(self._call(self._api.get_body_composition, start, end))
+        out: list[tuple[str, str, dict[str, Any]]] = []
+        for s, e in _date_chunks(_iso(start), _iso(end), WEIGHT_CHUNK_DAYS):
+            out.extend(normalize_weighins(self._call(f"/weight-service/weight/all/{s}/{e}")))
+        return out
 
 
 class GarminConnector:
     """Entry point used by the API layer and the sync engine."""
 
-    def __init__(self) -> None:
-        self._pending: dict[str, tuple[float, Any]] = {}
+    AUTH_MESSAGE = (
+        "Garmin hat den API-Schlüssel abgelehnt. Er ist ungültig, abgelaufen oder wurde widerrufen – "
+        "bitte in Garmin Connect einen neuen Schlüssel erstellen."
+    )
+
+    def __init__(
+        self,
+        region: str = "global",
+        transport: httpx.BaseTransport | None = None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        if region not in BASE_URLS:
+            raise ValueError("unknown Garmin region")
+        self.base_url = BASE_URLS[region]
+        self._transport = transport
+        self._clock = clock
         self._lock = threading.Lock()
+        # (fingerprint of the key, token, expiry, issued, expiry known) – memory only.
+        self._cached: tuple[str, str, float, float, bool] | None = None
 
-    def _gc(self) -> None:
-        cutoff = time.monotonic() - MFA_TTL_S
-        for key in [k for k, (t, _) in self._pending.items() if t < cutoff]:
-            del self._pending[key]
+    def http_client(self) -> httpx.Client:
+        return httpx.Client(
+            base_url=self.base_url,
+            timeout=httpx.Timeout(30.0, connect=10.0),
+            transport=self._transport,
+            follow_redirects=False,
+        )
 
-    def login(self, email: str, password: str) -> LoginResult:
-        from garminconnect import Garmin
+    @staticmethod
+    def check_key_format(api_key: str) -> None:
+        if not API_KEY_RE.fullmatch(api_key):
+            raise IntegrationError("Der Garmin-API-Schlüssel hat ein ungültiges Format.", auth=True)
 
-        api = Garmin(email=email, password=password, return_on_mfa=True)
-        try:
-            status, state = api.login()
-        except Exception as exc:
-            raise _translate(exc) from exc
-        if status == "needs_mfa":
-            ticket = secrets.token_urlsafe(24)
-            with self._lock:
-                self._gc()
-                self._pending[ticket] = (time.monotonic(), state)
-            return LoginResult(mfa_ticket=ticket)
-        return LoginResult(tokens=str(api.client.dumps()))
-
-    def complete_mfa(self, ticket: str, code: str) -> LoginResult:
-        from garminconnect import Garmin
-
+    def token(self, api_key: str, *, force: bool = False) -> str:
+        """A bearer token for ``api_key``, re-issued shortly before it expires."""
+        self.check_key_format(api_key)
+        fingerprint = hashlib.sha256(api_key.encode()).hexdigest()
         with self._lock:
-            self._gc()
-            entry = self._pending.get(ticket)
-        if entry is None:
-            raise IntegrationError("Die MFA-Anfrage ist abgelaufen. Bitte erneut anmelden.", auth=True)
-        api = Garmin()
-        try:
-            api.resume_login(entry[1], code)
-        except Exception as exc:
-            raise _translate(exc) from exc
-        with self._lock:
-            self._pending.pop(ticket, None)
-        return LoginResult(tokens=str(api.client.dumps()))
+            cached, now = self._cached, self._clock()
+            # A key that itself expires soon yields short tokens: those are not
+            # re-issued on every request, only every few minutes.
+            if (
+                not force
+                and cached is not None
+                and cached[0] == fingerprint
+                and now < cached[2]
+                and (cached[2] - now > TOKEN_REFRESH_MARGIN_S or now - cached[3] < MIN_REISSUE_INTERVAL_S)
+            ):
+                return cached[1]
+            token, expiry, known = self._exchange(api_key)
+            self._cached = (fingerprint, token, expiry, now, known)
+            return token
 
-    def session(self, tokens: str) -> GarminSession:
-        return _LiveSession(tokens)
+    def forget_token(self) -> None:
+        with self._lock:
+            self._cached = None
+
+    def key_expires_at(self) -> int | None:
+        """When the API key itself runs out, if Garmin's last token revealed it.
+
+        Tokens live 24 h unless the key expires sooner – a shorter token
+        lifetime therefore marks the key's expiry.
+        """
+        with self._lock:
+            cached = self._cached
+        if cached is None or not cached[4] or cached[2] - cached[3] > TOKEN_MAX_LIFETIME_S - TOKEN_REFRESH_MARGIN_S:
+            return None
+        return int(cached[2])
+
+    def _exchange(self, api_key: str) -> tuple[str, float, bool]:
+        try:
+            with self.http_client() as http:
+                resp = http.post(TOKEN_PATH, headers={"Authorization": f"ApiKey {api_key}", "Accept": "*/*"})
+        except httpx.HTTPError as exc:
+            raise IntegrationError("Garmin Connect ist momentan nicht erreichbar.") from exc
+        if resp.status_code in (400, 401, 403):
+            raise IntegrationError(self.AUTH_MESSAGE, auth=True)
+        if resp.status_code == 429:
+            raise IntegrationError("Garmin begrenzt gerade die Anfragen. Später erneut versuchen.", rate_limited=True)
+        if resp.status_code != 200 or len(resp.content) > MAX_TOKEN_LEN:
+            raise IntegrationError("Garmin Connect ist momentan nicht erreichbar.")
+        token = resp.text.strip()
+        if not JWT_RE.fullmatch(token):
+            raise IntegrationError("Garmin lieferte ein unerwartetes Token.")
+        now = self._clock()
+        expiry = _jwt_expiry(token)
+        if expiry is None:  # unknown lifetime → use the token for one hour
+            return token, now + 2 * TOKEN_REFRESH_MARGIN_S, False
+        # Never trust a lifetime beyond what Garmin documents.
+        return token, min(expiry, now + TOKEN_MAX_LIFETIME_S), True
+
+    def validate(self, api_key: str) -> None:
+        """Exchange the key once – proves that Garmin accepts it."""
+        self.token(api_key, force=True)
+
+    def session(self, api_key: str) -> GarminSession:
+        return _LiveSession(self, api_key)

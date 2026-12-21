@@ -349,7 +349,7 @@ def test_sse_parser_caps_lines_without_newline() -> None:
 def test_sse_parser_splits_lines_across_chunks() -> None:
     from app.integrations import openrouter as mod
 
-    parts = [b"data: {\"a\"", b": 1}\r\n: keep-alive\n\nda", b"ta: [DONE]"]
+    parts = [b'data: {"a"', b": 1}\r\n: keep-alive\n\nda", b"ta: [DONE]"]
     assert list(mod._sse_data(iter(parts))) == ['{"a": 1}', "[DONE]"]
 
 

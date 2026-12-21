@@ -62,7 +62,7 @@ def complete_onboarding(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     missing = ctx.profile.missing_required(ctx.analytics.latest_body())
     if missing:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, {"message": "Pflichtangaben fehlen.", "missing": missing})
-    if not (ctx.store.has_secret("garmin_tokens") or ctx.store.has_secret("hevy_api_key")):
+    if not (ctx.store.has_secret("garmin_api_key") or ctx.store.has_secret("hevy_api_key")):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Bitte mindestens Garmin oder Hevy verbinden.")
     ctx.store.set_meta("onboarding_complete", "1")
     ctx.store.audit("onboarding.completed")

@@ -170,11 +170,23 @@ def test_views_on_empty_db(store: Store) -> None:
 
 
 def test_today_without_data_for_today(store: Store) -> None:
-    store.upsert_daily((TODAY - timedelta(days=1)).isoformat(), {"resting_hr": 50, "readiness": {"score": 70}})
+    store.upsert_daily((TODAY - timedelta(days=3)).isoformat(), {"vo2max": 49.0})
+    store.upsert_daily((TODAY - timedelta(days=1)).isoformat(), {"resting_hr": 50, "vo2max": 50.5})
     t = Analytics(store).today()
     assert t["has_data"] is True
     assert t["resting_hr"] is None
-    assert t["garmin_readiness"] == {"score": 70}  # falls back to yesterday
+    assert t["vo2max"] == 50.5  # most recent device estimate
+
+
+def test_vo2max_falls_back_to_profile(store: Store) -> None:
+    assert Analytics(store).today()["vo2max"] is None
+    store.set_profile_field("sync:vo2max", 48.0, "garmin", False)
+    assert Analytics(store).today()["vo2max"] == 48.0
+    store.set_profile_field("manual:vo2max", 52.0, "manual", True)
+    assert Analytics(store).today()["vo2max"] == 52.0
+    store.upsert_daily(TODAY.isoformat(), {"vo2max": 51.0})
+    assert Analytics(store).today()["vo2max"] == 51.0
+    assert Analytics(store).trends(7)["vo2max"][-1] == 51.0
 
 
 def test_strength_stats_and_session_detail(store: Store) -> None:

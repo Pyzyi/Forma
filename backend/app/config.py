@@ -60,6 +60,7 @@ class Settings:
     setup_code: str | None
     static_dir: Path
     allowed_hosts: tuple[str, ...] = field(default_factory=tuple)
+    garmin_region: str = "global"
 
     @property
     def db_path(self) -> Path:
@@ -74,6 +75,9 @@ def load_settings() -> Settings:
     level = _env("LOG_LEVEL", "INFO").upper()
     if level not in {"DEBUG", "INFO", "WARNING", "ERROR"}:
         raise ValueError("FORMA_LOG_LEVEL must be DEBUG, INFO, WARNING or ERROR")
+    region = _env("GARMIN_REGION", "global").lower()
+    if region not in {"global", "cn"}:
+        raise ValueError("FORMA_GARMIN_REGION must be global or cn")
     hosts = tuple(h.strip().lower() for h in _env("ALLOWED_HOSTS", "").split(",") if h.strip())
     default_static = Path(__file__).resolve().parent.parent / "static"
     return Settings(
@@ -91,4 +95,5 @@ def load_settings() -> Settings:
         setup_code=os.environ.get("FORMA_SETUP_CODE") or None,
         static_dir=Path(_env("STATIC_DIR", str(default_static))),
         allowed_hosts=hosts,
+        garmin_region=region,
     )

@@ -150,6 +150,15 @@ class Analytics:
         manual = rows.get("manual:sleep_goal_h")
         return float(manual.value) if manual else 8.0
 
+    def _latest_vo2max(self, daily: dict[str, dict[str, Any]], day: date) -> float | None:
+        """Most recent device estimate in the window, else the profile value."""
+        for d in sorted(daily, reverse=True):
+            if d <= day.isoformat() and isinstance(daily[d].get("vo2max"), (int, float)):
+                return float(daily[d]["vo2max"])
+        rows = self.store.get_profile()
+        field = rows.get("manual:vo2max") or rows.get("sync:vo2max")
+        return float(field.value) if field and isinstance(field.value, (int, float)) else None
+
     def recovery_series(self, start: date, end: date) -> dict[str, dict[str, Any]]:
         daily = self._daily(start - timedelta(days=BASELINE_DAYS), end)
         days = sorted(daily)
@@ -209,7 +218,6 @@ class Analytics:
         day = day or date.today()
         daily = self._daily(day - timedelta(days=13), day)
         current = daily.get(day.isoformat()) or {}
-        previous = daily.get((day - timedelta(days=1)).isoformat()) or {}
         recovery = self.recovery_series(day - timedelta(days=13), day)
         week_start = day - timedelta(days=6)
         week = [daily.get((week_start + timedelta(days=i)).isoformat()) or {} for i in range(7)]
@@ -224,8 +232,7 @@ class Analytics:
             "date": day.isoformat(),
             "recovery": recovery.get(day.isoformat()),
             "recovery_series": [(recovery.get(d) or {}).get("score") for d in series_days],
-            "garmin_readiness": current.get("readiness") or previous.get("readiness"),
-            "training_status": current.get("training_status") or previous.get("training_status"),
+            "vo2max": self._latest_vo2max(daily, day),
             "load": self.load_summary(day),
             "sleep": current.get("sleep"),
             "sleep_goal_h": self._sleep_goal(),
@@ -274,7 +281,7 @@ class Analytics:
             "steps": col(lambda d: d.get("steps")),
             "stress": col(lambda d: d.get("stress_avg")),
             "body_battery": col(lambda d: d.get("body_battery_high")),
-            "vo2max": col(lambda d: (d.get("training_status") or {}).get("vo2max")),
+            "vo2max": col(lambda d: d.get("vo2max")),
             "load": [round(load[d]) if d in load else None for d in labels],
             "weight": [(body.get(d) or {}).get("weight_kg") for d in labels],
         }

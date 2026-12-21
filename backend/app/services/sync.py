@@ -19,13 +19,12 @@ from ..core.dates import local_day
 from ..db.store import Store, now
 from ..integrations import Integrations
 from ..integrations.base import IntegrationError
-from ..integrations.garmin import STRENGTH_TYPES
+from ..integrations.garmin import CHUNK_DAYS, STRENGTH_TYPES, GarminSession
 from .profile import ProfileService
 
 log = logging.getLogger(__name__)
 
 RECENT_REFRESH_DAYS = 2  # days are re-fetched because sleep/HRV finalise late
-EXTENDED_DAYS = 21  # readiness/training-status only for recent days (fewer calls)
 LINK_START_TOLERANCE_S = 20 * 60
 DEFAULT_RETENTION_DAYS = 730
 
@@ -88,7 +87,7 @@ class SyncEngine:
             return False
         try:
             self.status = SyncStatus(running=True, phase="start")
-            if self.store.has_secret("garmin_tokens"):
+            if self.store.has_secret("garmin_api_key"):
                 self._guard("garmin", self._sync_garmin)
             if self.store.has_secret("hevy_api_key"):
                 self._guard("hevy", self._sync_hevy)
@@ -139,13 +138,17 @@ class SyncEngine:
 
     def _sync_garmin(self) -> None:
         self.status.phase = "garmin"
-        tokens = self.store.get_secret("garmin_tokens")
-        if not tokens:
+        key = self.store.get_secret("garmin_api_key")
+        if not key:
             return
-        session = self.integrations.garmin.session(tokens)
-        self.profile.apply_synced(session.profile(), "garmin")
+        session = self.integrations.garmin.session(key)
+        try:
+            self._sync_garmin_session(session)
+        finally:
+            session.close()
 
-        today = date.today()
+    def _garmin_days(self, today: date) -> tuple[list[date], set[date]]:
+        """Days to fetch, newest first: recent days, missing history, retries."""
         target_oldest = today - timedelta(days=self.backfill_days - 1)
         state = self.store.get_sync_state("garmin")
         last_ok = local_day(state["last_success"]) if state["last_success"] else None
@@ -161,40 +164,61 @@ class SyncEngine:
             days += [start - timedelta(days=i) for i in range((start - target_oldest).days + 1)]
 
         # Days that were incomplete last time (a Garmin call failed) are fetched again.
-        retry = {date.fromisoformat(x) for x in (self.store.get_sync_state("garmin_retry")["cursor"] or "").split(",") if x}
+        raw = self.store.get_sync_state("garmin_retry")["cursor"] or ""
+        retry = {date.fromisoformat(x) for x in raw.split(",") if x}
         retry = {d for d in retry if target_oldest <= d <= today}
         days += sorted(retry - set(days), reverse=True)
+        return days, retry
 
-        total = max(1, len(days))
-        for i, d in enumerate(days):
-            iso = d.isoformat()
-            failed_before = session.failed_calls
-            payload = session.day(iso, extended=(today - d).days < EXTENDED_DAYS)
-            if session.failed_calls > failed_before:
-                retry.add(d)
+    @staticmethod
+    def _chunks(days: list[date]) -> list[list[date]]:
+        """Group consecutive days (newest first) into ranges of at most CHUNK_DAYS."""
+        chunks: list[list[date]] = []
+        for d in days:
+            if chunks and len(chunks[-1]) < CHUNK_DAYS and chunks[-1][-1] - timedelta(days=1) == d:
+                chunks[-1].append(d)
             else:
-                retry.discard(d)
-            if payload:
-                # Merge: a partial response must not wipe values fetched earlier.
-                existing = self.store.get_daily_range(iso, iso).get(iso) or {}
-                self.store.upsert_daily(iso, {**existing, **payload})
-            if cursor is None or d < cursor:
-                cursor = d
-                self.store.update_sync_state("garmin", cursor=iso)
-            self.status.progress = 0.8 * (i + 1) / total
-            self.status.message = f"Garmin: {i + 1}/{total} Tage"
-            if i % 10 == 9 or i == total - 1:  # persist progress of the retry list
-                self.store.update_sync_state("garmin_retry", cursor=",".join(sorted(x.isoformat() for x in retry)[-90:]))
+                chunks.append([d])
+        return chunks
+
+    def _sync_garmin_session(self, session: GarminSession) -> None:
+        self.profile.apply_synced(session.profile(), "garmin")
+        today = date.today()
+        days, retry = self._garmin_days(today)
+        cursor_raw = self.store.get_sync_state("garmin")["cursor"]
+        cursor = date.fromisoformat(cursor_raw) if cursor_raw else None
+
+        total, done = max(1, len(days)), 0
+        for chunk in self._chunks(days):
+            if not self.store.has_secret("garmin_api_key"):
+                return  # disconnected while this sync was running
+            first, last = chunk[-1].isoformat(), chunk[0].isoformat()
+            payloads, complete = session.days(first, last)
+            existing = self.store.get_daily_range(first, last)
+            for d in chunk:
+                iso = d.isoformat()
+                if complete:
+                    retry.discard(d)
+                else:
+                    retry.add(d)
+                payload = payloads.get(iso)
+                if payload:
+                    # Merge: a partial response must not wipe values fetched earlier.
+                    self.store.upsert_daily(iso, {**(existing.get(iso) or {}), **payload})
+            if cursor is None or chunk[-1] < cursor:
+                cursor = chunk[-1]
+                self.store.update_sync_state("garmin", cursor=first)
+            self.store.update_sync_state("garmin_retry", cursor=",".join(sorted(x.isoformat() for x in retry)[-90:]))
+            done += len(chunk)
+            self.status.progress = 0.8 * done / total
+            self.status.message = f"Garmin: {done}/{total} Tage"
 
         span_start = min(days).isoformat() if days else today.isoformat()
+        self.status.message = "Garmin: Aktivitäten"
         for aid, start_ts, payload in session.activities(span_start, today.isoformat()):
             self.store.upsert_activity(aid, "garmin", start_ts, payload)
         for mid, day, payload in session.weighins(span_start, today.isoformat()):
             self.store.upsert_body(mid, day, "garmin", payload)
-        # Tokens may have been refreshed during the session – persist them again,
-        # unless the user disconnected Garmin while this sync was running.
-        if self.store.has_secret("garmin_tokens"):
-            self.store.set_secret("garmin_tokens", session.export_tokens())
 
     def _sync_hevy(self) -> None:
         self.status.phase = "hevy"

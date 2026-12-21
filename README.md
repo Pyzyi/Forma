@@ -21,7 +21,7 @@ docker compose logs forma | grep Setup-Code
 1. Öffne `http://<server-ip>:8470`.
 2. Gib den **Setup-Code** aus dem Container-Log ein und lege ein Passwort an (mindestens 12 Zeichen). Nur wer Zugriff auf die Logs hat, kann das Konto anlegen.
 3. Das Onboarding führt durch die Verbindungen und das Profil:
-   - **Garmin Connect**: Garmin bietet keinen persönlichen API-Key. Forma meldet sich *einmalig* mit E-Mail und Passwort an (MFA wird unterstützt) und speichert danach nur die Sitzungs-Tokens, verschlüsselt. **Das Passwort wird nie gespeichert.**
+   - **Garmin Connect**: über Garmins offizielle **Personal API**. In Garmin Connect unter *Einstellungen → Personal API* ([direkt](https://connect.garmin.com/app/settings/personalApiToken)) einen API-Schlüssel erstellen (Laufzeit 30 Tage bis 1 Jahr) und einfügen. Forma braucht weder dein Garmin-Passwort noch deine E-Mail. Der Schlüssel wird verschlüsselt gespeichert und lässt sich bei Garmin jederzeit widerrufen; rechtzeitig vor Ablauf weist Forma auf einen neuen Schlüssel hin. Die Personal API ist laut Garmin nur für die private, nicht-kommerzielle Nutzung gedacht.
    - **Hevy**: API-Key aus *Hevy → Settings → Developer* (erfordert Hevy Pro).
    - **OpenRouter** (optional, für den Coach): API-Key von openrouter.ai.
 
@@ -49,6 +49,7 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel unter `/DAT
 | `FORMA_SESSION_ABSOLUTE_HOURS` | `168` | Maximale Sitzungsdauer |
 | `FORMA_MASTER_KEY` | *(leer)* | Alternativ zur Schlüsseldatei: Base64-Schlüssel (32 Byte), z. B. aus einem Secret-Store. Wird bei „Alles löschen“ nicht automatisch rotiert, also danach selbst ersetzen. |
 | `FORMA_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
+| `FORMA_GARMIN_REGION` | `global` | `cn` nur für Garmin-Konten in China (`connect.garmin.cn`) |
 | `FORMA_DEMO` | `false` | Demo-Modus mit synthetischen Daten, ohne externe Verbindungen |
 | `TZ` | `Europe/Berlin` | Zeitzone |
 

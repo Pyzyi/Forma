@@ -30,7 +30,7 @@ export interface SourceState {
 }
 
 export interface Connections {
-  garmin: SourceState;
+  garmin: SourceState & { key_expires_at: number | null };
   hevy: SourceState;
   openrouter: { connected: boolean; model: string | null };
 }
@@ -99,8 +99,7 @@ export interface Dashboard {
   date: string;
   recovery: Recovery | null;
   recovery_series: (number | null)[];
-  garmin_readiness: { score?: number; level?: string } | null;
-  training_status: { status?: string; vo2max?: number; acwr?: number } | null;
+  vo2max: number | null;
   load: Load;
   sleep: Sleep | null;
   sleep_goal_h: number;

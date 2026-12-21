@@ -16,7 +16,7 @@ from typing import Any
 from ..core.crypto import DecryptionError, KeyRing
 from .database import Database
 
-SECRET_NAMES = frozenset({"garmin_tokens", "hevy_api_key", "openrouter_api_key"})
+SECRET_NAMES = frozenset({"garmin_api_key", "hevy_api_key", "openrouter_api_key"})
 
 
 def now() -> int:

@@ -73,3 +73,8 @@ export function zoneOf(score: number | null | undefined): "high" | "medium" | "l
   if (score === null || score === undefined) return null;
   return score >= 67 ? "high" : score >= 34 ? "medium" : "low";
 }
+
+/** Calendar date of a unix timestamp (seconds), e.g. "21.12.2026". */
+export function calendarDate(ts: number): string {
+  return new Date(ts * 1000).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+}

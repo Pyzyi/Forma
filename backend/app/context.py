@@ -47,7 +47,7 @@ def build_context(settings: Settings) -> AppContext:
     db.migrate()
     store = Store(db, keys)
     store.verify_master_key()
-    integrations = Integrations(demo=settings.demo_mode)
+    integrations = Integrations(demo=settings.demo_mode, garmin_region=settings.garmin_region)
     analytics = Analytics(store)
     return AppContext(
         settings=settings,

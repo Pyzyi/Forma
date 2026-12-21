@@ -49,7 +49,7 @@ def strength(ctx: Ctx, _: AuthSession, weeks: Annotated[int, Query(ge=4, le=52)]
 def trigger_sync(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     if ctx.sync.is_running:
         return {"started": False, "status": asdict(ctx.sync.status)}
-    if not (ctx.store.has_secret("garmin_tokens") or ctx.store.has_secret("hevy_api_key")):
+    if not (ctx.store.has_secret("garmin_api_key") or ctx.store.has_secret("hevy_api_key")):
         raise HTTPException(status.HTTP_409_CONFLICT, "Noch keine Datenquelle verbunden. Verbinde Garmin oder Hevy in den Einstellungen.")
     threading.Thread(target=ctx.sync.run, name="manual-sync", daemon=True).start()
     ctx.store.audit("sync.manual")

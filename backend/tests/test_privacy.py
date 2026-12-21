@@ -159,7 +159,7 @@ def test_erase_all_returns_to_setup(client: TestClient, ctx: AppContext, synced:
 
 
 def test_disconnect_removes_secret(client: TestClient, ctx: AppContext, synced: dict[str, str]) -> None:
-    for name, secret in (("garmin", "garmin_tokens"), ("hevy", "hevy_api_key"), ("openrouter", "openrouter_api_key")):
+    for name, secret in (("garmin", "garmin_api_key"), ("hevy", "hevy_api_key"), ("openrouter", "openrouter_api_key")):
         assert client.delete(f"/api/connections/{name}", headers=synced).status_code == 200
         assert not ctx.store.has_secret(secret)
     conns = client.get("/api/connections", headers=synced).json()
@@ -167,14 +167,17 @@ def test_disconnect_removes_secret(client: TestClient, ctx: AppContext, synced: 
 
 
 def test_connection_errors(client: TestClient, auth: dict[str, str]) -> None:
-    r = client.post("/api/connections/garmin", json={"email": "user@example.org", "password": "wrong-password"}, headers=auth)
-    assert r.status_code == 400
-    r = client.post("/api/connections/garmin", json={"email": "not-an-email", "password": "x"}, headers=auth)
+    r = client.post("/api/connections/garmin", json={"api_key": "invalid-garmin-key-000"}, headers=auth)
+    assert r.status_code == 400 and "abgelehnt" in r.json()["detail"]
+    r = client.post("/api/connections/garmin", json={"api_key": "too-short"}, headers=auth)
     assert r.status_code == 422
-    r = client.post("/api/connections/garmin", json={"email": "mfa@example.org", "password": "x"}, headers=auth)
-    assert r.json() == {"status": "mfa_required", "ticket": "demo-ticket"}
-    assert client.post("/api/connections/garmin/mfa", json={"ticket": "demo-ticket", "code": "000000"}, headers=auth).status_code == 400
-    assert client.post("/api/connections/garmin/mfa", json={"ticket": "demo-ticket", "code": "abc"}, headers=auth).status_code == 422
+    r = client.post("/api/connections/garmin", json={"api_key": "contains spaces and\nnewlines 123"}, headers=auth)
+    assert r.status_code == 400 and "Format" in r.json()["detail"]
+    # The old e-mail/password login no longer exists.
+    r = client.post("/api/connections/garmin", json={"email": "user@example.org", "password": "x"}, headers=auth)
+    assert r.status_code == 422
+    assert client.post("/api/connections/garmin/mfa", json={"ticket": "t", "code": "123456"}, headers=auth).status_code in (404, 405)
+    assert not client.get("/api/connections", headers=auth).json()["garmin"]["connected"]
     r = client.post("/api/connections/hevy", json={"api_key": "invalid-key-0000000"}, headers=auth)
     assert r.status_code == 400
 

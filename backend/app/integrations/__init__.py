@@ -10,14 +10,14 @@ from .openrouter import OpenRouterClient
 
 
 class Integrations:
-    def __init__(self, demo: bool) -> None:
+    def __init__(self, demo: bool, garmin_region: str = "global") -> None:
         self.demo = demo
         if demo:
             from .fakes import FakeGarminConnector
 
             self.garmin: Any = FakeGarminConnector()
         else:
-            self.garmin = GarminConnector()
+            self.garmin = GarminConnector(garmin_region)
 
     def hevy(self, api_key: str) -> Any:
         if self.demo:

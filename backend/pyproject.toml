@@ -10,7 +10,6 @@ dependencies = [
     "httpx>=0.27,<1",
     "cryptography>=44",
     "argon2-cffi>=23.1",
-    "garminconnect==0.3.22",
 ]
 
 [project.optional-dependencies]

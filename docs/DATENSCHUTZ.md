@@ -9,7 +9,7 @@ Dieses Dokument ist keine Rechtsberatung.
 | Kategorie | Beispiele | Quelle | Art. 9? |
 |---|---|---|---|
 | Kontodaten | Passwort-Hash, Sitzungen (gehasht), Audit-Log | Nutzer, System | nein |
-| Zugangsdaten | Garmin-Tokens, Hevy-API-Key, OpenRouter-API-Key | Nutzer | nein |
+| Zugangsdaten | Garmin-API-Schlüssel, Hevy-API-Key, OpenRouter-API-Key | Nutzer | nein |
 | Profil | Geburtsdatum, Geschlecht, Größe, Gewicht, Ziele, Erfahrung, Einschränkungen | Nutzer, Garmin, Hevy | teilweise (Gesundheit) |
 | Gesundheitswerte | Schlaf, HRV, Ruhepuls, Body Battery, Stress, SpO₂, Atmung, VO2max | Garmin | **ja** |
 | Training | Aktivitäten, Herzfrequenz, Sätze, Gewichte, Wiederholungen | Garmin, Hevy | **ja** |
@@ -39,7 +39,7 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 
 | Empfänger | Zweck | Hinweis |
 |---|---|---|
-| Garmin | Abruf der eigenen Daten | Daten liegen dort ohnehin; Forma liest nur. |
+| Garmin | Abruf der eigenen Daten über die offizielle Personal API | Daten liegen dort ohnehin; Forma liest nur. Der Schlüssel lässt sich in Garmin Connect jederzeit widerrufen. Ob Garmin-Daten an den optionalen KI-Coach gehen, entscheidet allein die Einwilligung in Forma. |
 | Hevy | Abruf der eigenen Workouts | Nur lesende API-Aufrufe. |
 | OpenRouter (USA) → Mistral AI (EU) | KI-Coach | OpenRouter leitet nur an Mistral weiter (`only`, `allow_fallbacks: false`), mit Zero Data Retention (`zdr`) und ohne Trainingsnutzung (`data_collection: deny`). Für OpenRouter als US-Anbieter gelten dessen Bedingungen bzw. das EU-US Data Privacy Framework, soweit zertifiziert. Wer das vermeiden will, nutzt den Coach nicht; alle anderen Funktionen arbeiten vollständig lokal. |
 

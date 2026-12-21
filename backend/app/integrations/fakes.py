@@ -13,10 +13,11 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from .base import IntegrationError
-from .garmin import LoginResult
+from .garmin import GarminConnector
 from .openrouter import Privacy
 
-DEMO_TOKENS = '{"demo": true}'
+# Demo keys that simulate Garmin rejecting the key.
+DEMO_INVALID_GARMIN_KEY = "invalid-garmin-key-000"
 
 _EXERCISES = [
     ("t-bench", "Bench Press (Barbell)", "chest", ["triceps", "shoulders"], 80.0, 8),
@@ -59,22 +60,22 @@ def _workout_start(d: date) -> int:
 
 
 class FakeGarminSession:
-    failed_calls = 0
-
-    def export_tokens(self) -> str:
-        return DEMO_TOKENS
+    def close(self) -> None:
+        return None
 
     def profile(self) -> dict[str, Any]:
-        return {
-            "birth_date": "1994-05-17",
-            "sex": "male",
-            "height_cm": 182.0,
-            "weight_kg": 81.4,
-            "vo2max": 51.0,
-            "lactate_threshold_hr": 168,
-        }
+        # The Personal API exposes no birth date, sex or height – onboarding asks for those.
+        return {"max_hr": 192, "vo2max": 51.0, "lactate_threshold_hr": 168}
 
-    def day(self, day: str, extended: bool) -> dict[str, Any]:
+    def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]:
+        s, e = date.fromisoformat(start), date.fromisoformat(end)
+        out = {}
+        while s <= e:
+            out[s.isoformat()] = self.day(s.isoformat())
+            s += timedelta(days=1)
+        return out, True
+
+    def day(self, day: str) -> dict[str, Any]:
         d = date.fromisoformat(day)
         r = _rng("day", day)
         n = (date.today() - d).days
@@ -120,15 +121,8 @@ class FakeGarminSession:
                 "baseline_high": 72,
             },
         }
-        if extended:
-            payload["readiness"] = {"score": max(10, min(100, int(68 + 15 * trend + r.gauss(0, 8)))), "level": "moderate"}
-            payload["training_status"] = {
-                "status": "productive",
-                "acute_load": int(520 + 80 * trend),
-                "chronic_load": 480,
-                "acwr": round((520 + 80 * trend) / 480, 2),
-                "vo2max": 51.0,
-            }
+        if d.weekday() in (1, 6):  # VO2max is re-estimated after runs
+            payload["vo2max"] = round(51.0 + 0.6 * trend, 1)
         return payload
 
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]:
@@ -209,20 +203,19 @@ class FakeGarminSession:
 
 
 class FakeGarminConnector:
-    def login(self, email: str, password: str) -> LoginResult:
-        if password == "wrong-password":  # noqa: S105  # nosec B105 - demo fixture
-            raise IntegrationError("Garmin-Anmeldung fehlgeschlagen. Bitte Zugangsdaten prüfen.", auth=True)
-        if "mfa" in email:
-            return LoginResult(mfa_ticket="demo-ticket")
-        return LoginResult(tokens=DEMO_TOKENS)
+    def validate(self, api_key: str) -> None:
+        GarminConnector.check_key_format(api_key)
+        if api_key == DEMO_INVALID_GARMIN_KEY:
+            raise IntegrationError("Garmin hat den API-Schlüssel abgelehnt.", auth=True)
 
-    def complete_mfa(self, ticket: str, code: str) -> LoginResult:
-        if ticket != "demo-ticket" or code != "123456":
-            raise IntegrationError("Der MFA-Code ist ungültig.", auth=True)
-        return LoginResult(tokens=DEMO_TOKENS)
-
-    def session(self, tokens: str) -> FakeGarminSession:
+    def session(self, api_key: str) -> FakeGarminSession:
         return FakeGarminSession()
+
+    def forget_token(self) -> None:
+        return None
+
+    def key_expires_at(self) -> int | None:
+        return None
 
 
 class FakeHevyClient:

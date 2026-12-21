@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ApiError, del, get, post } from "../../api";
   import { app } from "../../app.svelte";
-  import { relative } from "../../format";
+  import { calendarDate, relative } from "../../format";
   import { FIELD_LABELS } from "../../labels";
   import type { Connections, SourceState } from "../../types";
   import Icon from "../Icon.svelte";
@@ -23,11 +23,8 @@
   let removeOpen = $state(false);
   let busy = $state(false);
   let error = $state<string | null>(null);
-  let email = $state("");
-  let password = $state("");
-  let ticket = $state<string | null>(null);
-  let code = $state("");
   let apiKey = $state("");
+  const EXPIRY_WARN_S = 14 * 86400;
 
   async function load() {
     try {
@@ -45,8 +42,7 @@
     dialog = kind;
     dialogOpen = true;
     error = null;
-    email = password = code = apiKey = "";
-    ticket = null;
+    apiKey = "";
   }
 
   async function connect(e: SubmitEvent) {
@@ -55,15 +51,8 @@
     error = null;
     try {
       if (dialog === "garmin") {
-        type GarminResult = { status: "connected" | "mfa_required"; ticket?: string; detected?: string[] };
-        const res = ticket
-          ? await post<GarminResult>("/api/connections/garmin/mfa", { ticket, code: code.trim() })
-          : await post<GarminResult>("/api/connections/garmin", { email: email.trim(), password });
-        password = "";
-        if (res.status === "mfa_required" && res.ticket) {
-          ticket = res.ticket;
-          return;
-        }
+        const res = await post<{ status: "connected"; detected?: string[] }>("/api/connections/garmin", { api_key: apiKey.trim() });
+        apiKey = "";
         const detected = res.detected ?? [];
         app.toast(detected.length ? `Garmin verbunden – übernommen: ${detected.map((f) => FIELD_LABELS[f] ?? f).join(", ")}` : "Garmin verbunden", "success");
       } else {
@@ -95,7 +84,7 @@
 
   function stateOf(s: SourceState): { label: string; tone: "good" | "warn" | "bad" | "off" } {
     if (!s.connected) return { label: "Nicht verbunden", tone: "off" };
-    if (s.needs_reauth) return { label: "Neu anmelden", tone: "bad" };
+    if (s.needs_reauth) return { label: "Neuer Schlüssel nötig", tone: "bad" };
     if (s.last_error) return { label: "Fehler beim letzten Sync", tone: "warn" };
     return { label: "Verbunden", tone: "good" };
   }
@@ -120,11 +109,16 @@
           {#if s.connected}
             <p class="tiny muted">Letzter erfolgreicher Sync: {relative(s.last_success)}</p>
           {/if}
+          {#if kind === "garmin" && conns.garmin.connected && conns.garmin.key_expires_at && conns.garmin.key_expires_at - Date.now() / 1000 < EXPIRY_WARN_S}
+            <p class="tiny err">API-Schlüssel läuft am {calendarDate(conns.garmin.key_expires_at)} ab – rechtzeitig in Garmin Connect einen neuen erstellen.</p>
+          {/if}
           {#if s.last_error}<p class="tiny err">{s.last_error}</p>{/if}
         </div>
         <div class="row act">
           {#if s.connected}
-            {#if s.needs_reauth}<button class="btn btn-sm btn-primary" onclick={() => open(kind)}>Neu anmelden</button>{/if}
+            {#if s.needs_reauth || (kind === "garmin" && conns.garmin.key_expires_at)}
+              <button class="btn btn-sm btn-primary" onclick={() => open(kind)}>Neuer Schlüssel</button>
+            {/if}
             <button class="btn btn-sm" onclick={() => {
                 removeKind = kind;
                 removeOpen = true;
@@ -136,29 +130,22 @@
       </div>
     {/each}
   {/if}
-  <p class="tiny faint foot"><Icon name="lock" size={12} /> Zugangsdaten werden mit AES-256-GCM verschlüsselt gespeichert. Das Garmin-Passwort wird nie gespeichert – nur die Sitzungstoken.</p>
+  <p class="tiny faint foot"><Icon name="lock" size={12} /> API-Schlüssel werden mit AES-256-GCM verschlüsselt gespeichert. Dein Garmin-Passwort braucht Forma nicht.</p>
 </section>
 
 <Modal bind:open={dialogOpen} title={dialog === "garmin" ? "Garmin verbinden" : "Hevy verbinden"}>
   <form id="conn-form" class="stack" onsubmit={connect}>
     {#if dialog === "garmin"}
-      {#if ticket}
-        <div class="field">
-          <label for="c-mfa">Bestätigungscode</label>
-          <input id="c-mfa" class="input mono" inputmode="numeric" autocomplete="one-time-code" maxlength="10" bind:value={code} />
-          <p class="hint">Garmin hat dir einen Code per E-Mail oder App gesendet.</p>
-        </div>
-      {:else}
-        <p class="muted small">Einmalige Anmeldung. Danach werden nur verschlüsselte Zugriffstoken gespeichert.</p>
-        <div class="field">
-          <label for="c-mail">Garmin-E-Mail</label>
-          <input id="c-mail" class="input" type="email" autocomplete="off" maxlength="254" bind:value={email} />
-        </div>
-        <div class="field">
-          <label for="c-pw">Garmin-Passwort</label>
-          <input id="c-pw" class="input" type="password" autocomplete="off" maxlength="256" bind:value={password} />
-        </div>
-      {/if}
+      <ol class="steps small muted">
+        <li>In <a href="https://connect.garmin.com/app/settings/personalApiToken" target="_blank" rel="noopener noreferrer">Garmin Connect → Personal API Token</a> anmelden.</li>
+        <li>„Create Key“ wählen, die Bedingungen akzeptieren und eine Laufzeit festlegen (30 Tage bis 1 Jahr).</li>
+        <li>Den Schlüssel kopieren – Garmin zeigt ihn nur einmal an – und hier einfügen.</li>
+      </ol>
+      <div class="field">
+        <label for="c-gkey">Garmin API-Schlüssel</label>
+        <input id="c-gkey" class="input mono" type="password" autocomplete="off" spellcheck="false" maxlength="1024" bind:value={apiKey} />
+        <p class="hint">Nur für dich persönlich und nicht-kommerziell nutzbar (Garmin-Bedingungen). Widerrufbar jederzeit in Garmin Connect.</p>
+      </div>
     {:else}
       <div class="field">
         <label for="c-key">Hevy API-Key</label>
@@ -174,10 +161,10 @@
       type="submit"
       form="conn-form"
       class="btn btn-primary"
-      disabled={busy || (dialog === "garmin" ? (ticket ? code.length < 4 : !email || !password) : apiKey.trim().length < 8)}
+      disabled={busy || apiKey.trim().length < (dialog === "garmin" ? 16 : 8)}
     >
       {#if busy}<Spinner />{/if}
-      {ticket ? "Bestätigen" : "Verbinden"}
+      Verbinden
     </button>
   {/snippet}
 </Modal>
@@ -193,6 +180,18 @@
 <style>
   .sk {
     height: 160px;
+  }
+  .steps {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .steps a {
+    color: var(--text);
+    text-decoration: underline;
+    text-underline-offset: 3px;
   }
   .conn {
     display: flex;

@@ -141,9 +141,6 @@
               </div>
             {/each}
           </div>
-          {#if data.garmin_readiness?.score !== undefined}
-            <p class="tiny faint">Garmin Training Readiness: <span class="num">{data.garmin_readiness.score}</span></p>
-          {/if}
         </div>
       </section>
 
@@ -252,7 +249,7 @@
           <div><span class="eyebrow">Stress Ø</span><span class="metric num">{data.stress_avg ?? "–"}</span></div>
           <div><span class="eyebrow">SpO₂ Ø</span><span class="metric num">{data.spo2_avg ?? "–"}<small>%</small></span></div>
           <div><span class="eyebrow">Atmung</span><span class="metric num">{data.respiration_avg ? n(data.respiration_avg, 1) : "–"}<small>/min</small></span></div>
-          <div><span class="eyebrow">VO2max</span><span class="metric num">{data.training_status?.vo2max ? n(data.training_status.vo2max) : "–"}</span></div>
+          <div><span class="eyebrow">VO2max</span><span class="metric num">{data.vo2max ? n(data.vo2max) : "–"}</span></div>
         </div>
       </section>
     </div>

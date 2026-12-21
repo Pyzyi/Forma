@@ -21,10 +21,11 @@ def profile(store: Store) -> ProfileService:
 
 
 def test_synced_value_has_source(profile: ProfileService) -> None:
-    profile.apply_synced({"height_cm": 181.04, "unknown": 1, "max_hr": 190}, "garmin")
+    profile.apply_synced({"height_cm": 181.04, "unknown": 1, "max_hr": 190, "goals": ["muscle"]}, "garmin")
     eff = profile.effective()
     assert eff["height_cm"] == {"value": 181.0, "source": "garmin", "overridden": False, "synced_value": 181.0, "synced_source": "garmin"}
-    assert eff["max_hr"]["value"] is None  # not a syncable field
+    assert eff["max_hr"]["value"] == 190 and eff["max_hr"]["source"] == "garmin"
+    assert eff["goals"]["value"] is None  # not a syncable field
 
 
 def test_synced_invalid_values_are_dropped(profile: ProfileService) -> None:
@@ -147,26 +148,48 @@ def test_profile_api_flow(client: TestClient, auth: dict[str, str]) -> None:
     r = client.post("/api/onboarding/complete", headers=auth)
     assert r.status_code == 422
 
+    r = client.post("/api/connections/garmin", json={"api_key": "demo-garmin-personal-api-key-0000"}, headers=auth)
+    # Garmin's Personal API provides heart-rate settings and VO2max right away …
+    assert r.json() == {"status": "connected", "detected": ["lactate_threshold_hr", "max_hr", "vo2max"]}
     connect_all(client, auth)
     view = client.get("/api/profile", headers=auth).json()
-    # Demo Garmin profile provides birth date, sex, height and weight automatically.
-    assert view["fields"]["height_cm"]["source"] == "garmin"
-    assert set(view["missing_required"]) == {"experience_level", "goals", "days_per_week"}
+    assert view["fields"]["vo2max"]["source"] == "garmin"
+    # … but no birth date, sex, height or weight – onboarding asks for those.
+    assert set(view["missing_required"]) == {
+        "birth_date",
+        "sex",
+        "height_cm",
+        "weight_kg",
+        "experience_level",
+        "goals",
+        "days_per_week",
+    }
 
     r = client.put("/api/profile", json={"values": {"height_cm": 5000}}, headers=auth)
     assert r.status_code == 422
     r = client.put(
         "/api/profile",
-        json={"values": {"experience_level": "intermediate", "goals": ["muscle"], "days_per_week": 4, "height_cm": 183}},
+        json={
+            "values": {
+                "experience_level": "intermediate",
+                "goals": ["muscle"],
+                "days_per_week": 4,
+                "height_cm": 183,
+                "birth_date": "1990-02-03",
+                "sex": "female",
+                "weight_kg": 70,
+                "vo2max": 55,
+            }
+        },
         headers=auth,
     )
     assert r.status_code == 200
     data = r.json()
     assert data["missing_required"] == []
-    assert data["fields"]["height_cm"]["source"] == "manual" and data["fields"]["height_cm"]["overridden"] is True
+    assert data["fields"]["vo2max"]["source"] == "manual" and data["fields"]["vo2max"]["overridden"] is True
 
-    r = client.post("/api/profile/reset", json={"field": "height_cm"}, headers=auth)
-    assert r.json()["fields"]["height_cm"]["source"] == "garmin"
+    r = client.post("/api/profile/reset", json={"field": "vo2max"}, headers=auth)
+    assert r.json()["fields"]["vo2max"]["source"] == "garmin"
     assert client.post("/api/profile/reset", json={"field": "nope"}, headers=auth).status_code == 422
 
 

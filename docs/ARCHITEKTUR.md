@@ -19,7 +19,7 @@
                  ▼                                     ▼
             Volume 0700                           Volume 0700 – getrennt sichern
 
- Ausgehend (nur HTTPS):  Garmin Connect · api.hevyapp.com · openrouter.ai (→ Mistral)
+ Ausgehend (nur HTTPS):  personal.connectapi.garmin.com · api.hevyapp.com · openrouter.ai (→ Mistral)
 ```
 
 **Bewusst schlank**: ein Prozess, keine Datenbank-Server, kein Redis, keine Worker-Container. Der Sync läuft als Hintergrund-Thread im selben Prozess. Das Frontend kommt ohne Laufzeit-Abhängigkeiten aus; Diagramme sind eigene SVG-Komponenten, die Schrift ist selbst gehostet. Im Leerlauf braucht der Container rund 50 MB RAM und fast keine CPU.
@@ -27,7 +27,7 @@
 ## Datenfluss
 
 1. **Sync** (alle `FORMA_SYNC_INTERVAL_MINUTES`, beim ersten Mal `FORMA_INITIAL_BACKFILL_DAYS` rückwirkend):
-   - Garmin: Tageswerte (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte …), Aktivitäten, Körperwerte, Leistungskennzahlen (VO2max, Laktatschwelle).
+   - Garmin (offizielle Personal API): Tageswerte (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, SpO₂, Atmung …), VO2max-Verlauf, Aktivitäten, Gewicht und Körperfett, Herzfrequenzzonen (max. Puls, Laktatschwelle). Der gespeicherte API-Schlüssel wird gegen ein Zugriffstoken (max. 24 h) getauscht, das nur im Arbeitsspeicher liegt. Abgerufen wird in Blöcken von höchstens 28 Tagen; jeder Block wird einzeln gespeichert.
    - Hevy: Workouts inklusive Änderungen und Löschungen (Events-Endpunkt), Übungsvorlagen, Körpermaße.
    - Normalisierung in ein gemeinsames Format. Jedes Feld wird geprüft und begrenzt; was nicht passt, wird verworfen.
 2. **Deduplizierung**: Ein Hevy-Workout, das sich zeitlich mit einer Garmin-Krafteinheit überschneidet, wird mit ihr verknüpft. Angezeigt wird eine Einheit mit den Satzdaten aus Hevy und der Herzfrequenz aus Garmin.
@@ -50,6 +50,7 @@
 |---|---|---|
 | **S**poofing | Jemand im LAN legt vor dem Besitzer ein Konto an | Setup-Code nur im Container-Log; Code-Versuche gebremst |
 | | Passwort-Raten | Argon2id, Login-Bremse pro Client und global (auch gegen gefälschte `X-Forwarded-For`-Adressen), kein Benutzername zu erraten |
+| | Gestohlener Garmin-Schlüssel | Kein Garmin-Passwort in Forma; Schlüssel verschlüsselt, befristet und bei Garmin widerrufbar; Zugriffstoken nur im Arbeitsspeicher |
 | | Session-Diebstahl über XSS | `HttpOnly`-Cookie, strikte CSP, kein `{@html}` |
 | **T**ampering | CSRF von einer fremden Seite | `SameSite=Strict` und CSRF-Header für alle API-Aufrufe |
 | | Manipulation der DB-Datei | AES-GCM mit Associated Data: veränderte oder vertauschte Datensätze fallen beim Entschlüsseln auf |
@@ -59,7 +60,7 @@
 | | DNS-Rebinding aus dem Browser | Host-Validierung |
 | | Abfluss an KI-Anbieter | Opt-in, Datenminimierung, ZDR und `data_collection: deny`, nur Mistral, keine Fallbacks |
 | | Logs enthalten sensible Daten | Keine Bodies, Tokens oder Gesundheitswerte in Logs; Drittbibliotheken leise gestellt |
-| **D**enial of service | Große Anfragen oder Antworten | 64-KiB-Body-Limit, Antwortlimits (Hevy 4 MiB, OpenRouter 2 MiB, Stream 512 KiB/180 s) |
+| **D**enial of service | Große Anfragen oder Antworten | 64-KiB-Body-Limit, Antwortlimits (Garmin 8 MiB, Hevy 4 MiB, OpenRouter 2 MiB, Stream 512 KiB/180 s), begrenzte Seitenzahl beim Abruf |
 | | Argon2-Speicherverbrauch durch parallele Logins | max. 2 parallele Hash-Berechnungen, danach 503 |
 | | Ressourcenhunger auf dem NAS | Container-Limits für RAM, CPU und PIDs |
 | **E**levation of privilege | Ausbruch aus der Anwendung | Nicht-Root, read-only, keine Capabilities, `no-new-privileges`, kein Shell-Aufruf im Code |

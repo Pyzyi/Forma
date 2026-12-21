@@ -105,7 +105,7 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
             "coach_briefs": ctx.store.get_all_briefs(),
             "sync_state": ctx.store.get_all_sync_state(),
             "connections": {
-                "garmin": ctx.store.has_secret("garmin_tokens"),
+                "garmin": ctx.store.has_secret("garmin_api_key"),
                 "hevy": ctx.store.has_secret("hevy_api_key"),
                 "openrouter": ctx.store.has_secret("openrouter_api_key"),
             },

@@ -37,10 +37,7 @@
 
   // --- connections
   let conns = $state<Connections | null>(null);
-  let gEmail = $state("");
-  let gPassword = $state("");
-  let mfaTicket = $state<string | null>(null);
-  let mfaCode = $state("");
+  let garminKey = $state("");
   let detected = $state<string[]>([]);
   let hevyKey = $state("");
 
@@ -134,16 +131,9 @@
 
   const connectGarmin = () =>
     run(async () => {
-      const res = mfaTicket
-        ? await post<{ status: string; detected: string[] }>("/api/connections/garmin/mfa", { ticket: mfaTicket, code: mfaCode })
-        : await post<{ status: string; ticket?: string; detected?: string[] }>("/api/connections/garmin", { email: gEmail, password: gPassword });
-      gPassword = "";
-      if (res.status === "mfa_required" && "ticket" in res && res.ticket) {
-        mfaTicket = res.ticket;
-        return;
-      }
-      mfaTicket = null;
-      mfaCode = "";
+      const key = garminKey.trim();
+      garminKey = "";
+      const res = await post<{ status: string; detected?: string[] }>("/api/connections/garmin", { api_key: key });
       detected = res.detected ?? [];
       await refreshConnections();
     });
@@ -224,9 +214,9 @@
 
   const STEP_META: Record<Step, { eyebrow: string; title: string; text: string }> = {
     account: { eyebrow: "Sicherheit", title: "Schütze deine Daten", text: "Lege ein Passwort für diese Instanz fest. Gesundheitsdaten werden verschlüsselt auf deinem Server gespeichert." },
-    garmin: { eyebrow: "Datenquelle 1", title: "Garmin verbinden", text: "Schlaf, HRV, Ruhepuls, Body Battery, Aktivitäten und Körperdaten werden automatisch übernommen." },
+    garmin: { eyebrow: "Datenquelle 1", title: "Garmin verbinden", text: "Über Garmins offizielle Personal API: Schlaf, HRV, Ruhepuls, Body Battery, VO2max, Aktivitäten und Gewicht." },
     hevy: { eyebrow: "Datenquelle 2", title: "Hevy verbinden", text: "Alle Krafttrainings mit Übungen, Sätzen und Gewichten – zusammengeführt mit den Pulsdaten deiner Uhr." },
-    body: { eyebrow: "Profil", title: "Deine Körperdaten", text: "Was Garmin bereits kennt, ist übernommen. Ergänze nur, was fehlt." },
+    body: { eyebrow: "Profil", title: "Deine Körperdaten", text: "Was Garmin bereits liefert, ist übernommen. Ergänze nur, was fehlt." },
     training: { eyebrow: "Profil", title: "Training & Ziele", text: "Damit dein Coach Empfehlungen geben kann, die zu dir passen." },
     coach: { eyebrow: "Optional", title: "KI-Coach aktivieren", text: "Mistral-Modelle über OpenRouter – mit strengen Datenschutz-Vorgaben. Jederzeit später einrichtbar." },
     done: { eyebrow: "Fertig", title: "Alles bereit", text: "Forma synchronisiert jetzt deine Historie. Das dauert beim ersten Mal einige Minuten." },
@@ -275,7 +265,7 @@
           </div>
         </div>
       {:else if step === "garmin"}
-        {#if conns?.garmin.connected && !mfaTicket}
+        {#if conns?.garmin.connected}
           <div class="success-card">
             <span class="check"><Icon name="check" size={18} /></span>
             <div class="grow">
@@ -286,26 +276,20 @@
             </div>
           </div>
         {:else}
+          <ol class="steps small">
+            <li>Öffne in Garmin Connect <a href="https://connect.garmin.com/app/settings/personalApiToken" target="_blank" rel="noopener noreferrer">Einstellungen → Personal API</a>.</li>
+            <li>Erstelle einen neuen API-Schlüssel und wähle eine Laufzeit (z.&nbsp;B. 1 Jahr).</li>
+            <li>Kopiere den Schlüssel – Garmin zeigt ihn nur einmal an – und füge ihn hier ein.</li>
+          </ol>
+          <div class="field">
+            <label for="gkey">Garmin API-Schlüssel</label>
+            <input id="gkey" class="input mono" type="password" autocomplete="off" spellcheck="false" bind:value={garminKey} maxlength="1024" />
+            <p class="hint">Forma braucht weder dein Garmin-Passwort noch deine E-Mail. Der Schlüssel wird mit AES-256-GCM verschlüsselt gespeichert und kann in Garmin Connect jederzeit widerrufen werden.</p>
+          </div>
           <div class="note">
             <Icon name="shield" size={16} />
-            <p class="small">Garmin bietet Privatpersonen keinen API-Key. Forma meldet sich <strong>einmalig</strong> an und speichert danach nur verschlüsselte Zugriffstoken – <strong>dein Passwort wird nie gespeichert.</strong></p>
+            <p class="small">Die Garmin Personal API ist für die private, nicht-kommerzielle Nutzung gedacht. Du entscheidest selbst, ob Daten an den optionalen KI-Coach gehen.</p>
           </div>
-          {#if mfaTicket}
-            <div class="field">
-              <label for="mfa">Bestätigungscode (MFA)</label>
-              <input id="mfa" class="input mono" inputmode="numeric" autocomplete="one-time-code" bind:value={mfaCode} maxlength="10" />
-              <p class="hint">Garmin hat dir einen Code per E-Mail oder App gesendet.</p>
-            </div>
-          {:else}
-            <div class="field">
-              <label for="gmail">Garmin-E-Mail</label>
-              <input id="gmail" class="input" type="email" autocomplete="off" bind:value={gEmail} maxlength="254" />
-            </div>
-            <div class="field">
-              <label for="gpw">Garmin-Passwort</label>
-              <input id="gpw" class="input" type="password" autocomplete="off" bind:value={gPassword} maxlength="256" />
-            </div>
-          {/if}
         {/if}
       {:else if step === "hevy"}
         {#if conns?.hevy.connected}
@@ -501,11 +485,11 @@
         {#if step === "account"}
           <button class="btn btn-primary btn-lg" type="button" disabled={busy || pw.length < 12 || !setupCode} onclick={createAccount}>{#if busy}<Spinner />{/if} Konto erstellen</button>
         {:else if step === "garmin"}
-          {#if conns?.garmin.connected && !mfaTicket}
+          {#if conns?.garmin.connected}
             <button class="btn btn-primary btn-lg" type="button" onclick={next}>Weiter <Icon name="chevronRight" size={16} /></button>
           {:else}
             <button class="btn btn-ghost" type="button" onclick={next} disabled={busy}>Überspringen</button>
-            <button class="btn btn-primary btn-lg" type="button" disabled={busy || (mfaTicket ? mfaCode.length < 4 : !gEmail || !gPassword)} onclick={connectGarmin}>{#if busy}<Spinner />{/if} {mfaTicket ? "Bestätigen" : "Verbinden"}</button>
+            <button class="btn btn-primary btn-lg" type="button" disabled={busy || garminKey.trim().length < 16} onclick={connectGarmin}>{#if busy}<Spinner />{/if} Verbinden</button>
           {/if}
         {:else if step === "hevy"}
           {#if conns?.hevy.connected}
@@ -534,6 +518,18 @@
 </div>
 
 <style>
+  .steps {
+    margin: 0;
+    padding-left: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+  .steps a {
+    color: var(--text);
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
   .onb {
     min-height: 100dvh;
     display: flex;

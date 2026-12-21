@@ -41,7 +41,7 @@ FIELDS: dict[str, FieldSpec] = {
     "height_cm": FieldSpec("number", syncable=True, lo=100, hi=250),
     "weight_kg": FieldSpec("number", syncable=True, lo=30, hi=300),
     "body_fat_percent": FieldSpec("number", syncable=True, lo=3, hi=60),
-    "max_hr": FieldSpec("int", lo=120, hi=230),
+    "max_hr": FieldSpec("int", syncable=True, lo=120, hi=230),
     "vo2max": FieldSpec("number", syncable=True, lo=10, hi=95),
     "lactate_threshold_hr": FieldSpec("int", syncable=True, lo=80, hi=220),
     "experience_level": FieldSpec("choice", choices=("beginner", "intermediate", "advanced", "elite")),

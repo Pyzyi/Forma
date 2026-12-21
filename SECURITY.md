@@ -34,14 +34,14 @@ Unterstützt wird jeweils nur der aktuelle Stand von `main` bzw. das neueste Rel
 - Strikte **Content Security Policy** (`default-src 'self'`, keine Inline-Skripte, `frame-ancestors 'none'`). Das Frontend rendert keinen ungeprüften HTML-Code; Coach-Antworten werden als Text/Markdown-Elemente aufgebaut, nie per `innerHTML`.
 - `X-Content-Type-Options`, `Referrer-Policy: no-referrer`, `Permissions-Policy`, `Cross-Origin-Opener/Resource-Policy`, `Cache-Control: no-store` für die API.
 - **Host-Validierung** gegen DNS-Rebinding (`FORMA_ALLOWED_HOSTS`).
-- Größenlimits für Anfragen und für Antworten von Hevy und OpenRouter, Größen- und Zeitlimit für KI-Streams, Eingabevalidierung über Pydantic. (Garmin-Antworten laufen über die Bibliothek `garminconnect` ohne eigenes Limit.)
+- Größenlimits für Anfragen und für alle Antworten von Garmin, Hevy und OpenRouter, Größen- und Zeitlimit für KI-Streams, keine Weiterleitungen bei externen Aufrufen, Eingabevalidierung über Pydantic.
 - Fehlermeldungen ohne Stacktraces oder interne Details; Logs enthalten keine Gesundheitsdaten, Tokens oder Passwörter.
 
 ### Externe Dienste
 
 | Dienst | Was übertragen wird | Schutz |
 |---|---|---|
-| Garmin Connect | Anmeldung einmalig, dann Token | Passwort nie gespeichert, Tokens verschlüsselt |
+| Garmin Connect (offizielle Personal API) | API-Schlüssel (nur für den Token-Tausch), danach ein kurzlebiges Zugriffstoken; nur lesende Abrufe | Schlüssel verschlüsselt gespeichert, Zugriffstoken nur im Arbeitsspeicher (max. 24 h); kein Garmin-Passwort nötig |
 | Hevy | API-Key | verschlüsselt gespeichert, nur lesende Endpunkte |
 | OpenRouter → Mistral | Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten (Übungsnamen, Gewichte, Wiederholungen), Bestwerte, die letzten 20 Chatnachrichten; Einschränkungen nur mit gesonderter Freigabe | nur nach Einwilligung; `zdr: true`, `data_collection: deny`, `only: ["mistral"]`, `allow_fallbacks: false`; Inhalt vorab einsehbar („Geteilte Daten“) |
 
@@ -52,11 +52,11 @@ Es gibt keine Telemetrie, keine Analytics, keine CDNs und keine Schriftarten von
 - Python-Abhängigkeiten **hash-gepinnt** (`requirements.lock`, `pip --require-hashes --only-binary`), npm über `package-lock.json` mit `--ignore-scripts`.
 - Basis-Images per Digest gepinnt; Dependabot für pip, npm, Docker und Actions. GitHub Actions sind auf Commit-SHAs gepinnt.
 - Laufzeit-Image ohne Compiler, ohne pip, ohne Node; Benutzer `10001`, schreibgeschütztes Root-Dateisystem, `cap_drop: ALL`, `no-new-privileges`, Speicher-, CPU- und PID-Limits.
-- CI: Ruff (inkl. Bandit-Regeln), mypy strict, rund 500 Tests, Bandit, pip-audit, npm audit, svelte-check, gitleaks, CodeQL, Grype-Imagescan.
+- CI: Ruff (inkl. Bandit-Regeln), mypy strict, über 550 Tests, Bandit, pip-audit, npm audit, svelte-check, gitleaks, CodeQL, Grype-Imagescan.
 
 ## Bekannte Grenzen
 
 - Wer Root-Zugriff auf den Host hat, kann Datenbank *und* Schlüssel lesen. Die Verschlüsselung schützt vor allem Backups, abgezogene Datenträger und Fehlkonfigurationen. Für höhere Anforderungen den Schlüssel über `FORMA_MASTER_KEY` aus einem Secret-Store einspielen und Host-Verschlüsselung nutzen.
-- Die Garmin-Anbindung nutzt die inoffizielle Bibliothek `garminconnect`. Änderungen auf Garmin-Seite können die Synchronisation unterbrechen; die Daten bleiben davon unberührt.
+- Die Garmin Personal API ist laut Garmin für die private, nicht-kommerzielle Nutzung gedacht; API-Schlüssel laufen nach der gewählten Laufzeit (30 Tage bis 1 Jahr) ab und müssen dann neu erstellt werden. Training Readiness und Trainingsstatus bietet diese API nicht an; Geburtsdatum, Geschlecht und Größe kommen aus dem Onboarding.
 - Damit Abfragen, Sortierung und Deduplizierung funktionieren, liegen einige **Metadaten unverschlüsselt** vor: Datum der Tageswerte, Startzeit und Quell-ID jeder Aktivität sowie deren Verknüpfung, die Namen der gesetzten Profilfelder (nicht deren Werte), Anzahl und Zeitpunkte der Coach-Nachrichten, die Einstellungen (z. B. Einwilligung, gewähltes Modell), das Audit-Log und der Browser-Hinweis der Sitzungen. Alle Inhalte (Messwerte, Trainings, Profilwerte, Chat, Zugangsdaten) sind verschlüsselt.
 - Für Daten, die an OpenRouter/Mistral gehen, gelten zusätzlich deren Bedingungen. Ohne Einwilligung und Schlüssel findet keine Übertragung statt.
