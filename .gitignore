@@ -5,6 +5,9 @@ keys/
 *.db-wal
 *.db-shm
 *.key
+*.sqlite*
+*.bak
+forma-export*.json
 .env
 .env.*
 !.env.example

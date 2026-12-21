@@ -114,13 +114,13 @@ def test_wrong_master_key_refuses_start(tmp_path: Path) -> None:
 
 
 def test_rotate_master_key(tmp_path: Path) -> None:
-    from app.core.crypto import rotate_master_key
+    from app.core.crypto import erase_and_rotate
 
     key_file = tmp_path / "keys" / "master.key"
     first = load_or_create_master_key(key_file, None)
-    second = rotate_master_key(key_file, None)
+    second = erase_and_rotate(key_file, None, lambda: None)
     assert second is not None and second != first
     assert load_or_create_master_key(key_file, None) == second
     assert stat.S_IMODE(key_file.stat().st_mode) == 0o600
     assert [p.name for p in key_file.parent.iterdir()] == ["master.key"]  # no temp files left
-    assert rotate_master_key(key_file, base64.b64encode(os.urandom(32)).decode()) is None
+    assert erase_and_rotate(key_file, base64.b64encode(os.urandom(32)).decode(), lambda: None) is None

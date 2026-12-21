@@ -13,6 +13,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..core import guard
 from ..integrations.base import IntegrationError
 from ..services.coach import MAX_USER_MESSAGE, privacy_from_settings
 from .deps import AuthSession, Ctx
@@ -62,7 +63,8 @@ def messages(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
 
 @router.delete("/messages")
 def clear_messages(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
-    ctx.store.clear_coach_messages()
+    with ctx.guard.change(guard.COACH):  # an answer still streaming is not stored afterwards
+        ctx.store.clear_coach_messages()
     ctx.store.audit("coach.history_cleared")
     return {"ok": True}
 
@@ -73,8 +75,11 @@ def chat(body: ChatBody, ctx: Ctx, _: AuthSession) -> StreamingResponse:
     message = "".join(ch for ch in body.message if ch.isprintable() or ch == "\n").strip()
     if not message:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Leere Nachricht.")
+    token = ctx.guard.token(guard.DATA, guard.COACH)
     prompt = ctx.coach.chat_messages(message)
-    ctx.store.add_coach_message("user", message)
+    with ctx.guard.current((guard.DATA, guard.COACH), token) as ok:
+        if ok:
+            ctx.store.add_coach_message("user", message)
     privacy = privacy_from_settings(settings)
 
     def generate() -> Iterator[bytes]:
@@ -92,8 +97,10 @@ def chat(body: ChatBody, ctx: Ctx, _: AuthSession) -> StreamingResponse:
             yield b'{"error": "Interner Fehler im Coach."}\n'
         finally:
             answer = "".join(parts).strip()
-            if answer:
-                ctx.store.add_coach_message("assistant", answer[:20_000])
+            # Not stored if the user erased their data or cleared the chat meanwhile.
+            with ctx.guard.current((guard.DATA, guard.COACH), token) as ok:
+                if answer and ok:
+                    ctx.store.add_coach_message("assistant", answer[:20_000])
 
     return StreamingResponse(generate(), media_type="application/x-ndjson", headers={"x-accel-buffering": "no"})
 
@@ -107,6 +114,7 @@ def get_brief(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
 async def create_brief(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     key, model, settings = _ready(ctx)
     privacy = privacy_from_settings(settings)
+    token = ctx.guard.token(guard.DATA)
 
     def run() -> dict[str, Any]:
         with ctx.integrations.openrouter(key) as client:
@@ -118,5 +126,8 @@ async def create_brief(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     except IntegrationError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
     today = date.today().isoformat()
-    ctx.store.set_brief(today, brief, model)
+    with ctx.guard.current((guard.DATA,), token) as ok:
+        if not ok:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Die Daten wurden zwischenzeitlich gelöscht.")
+        ctx.store.set_brief(today, brief, model)
     return {"brief": ctx.store.get_brief(today)}

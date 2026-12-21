@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
 from collections import deque
@@ -30,11 +31,19 @@ class RateLimiter:
 
 
 class BodySizeLimitMiddleware:
-    """Rejects request bodies above ``max_bytes`` (default 64 KiB) – DoS guard."""
+    """DoS guard for request bodies.
 
-    def __init__(self, app: ASGIApp, max_bytes: int = 64 * 1024) -> None:
+    Rejects bodies above ``max_bytes`` and gives up on uploads that stall for
+    ``read_timeout_s`` between two chunks, so half-sent requests cannot pin
+    buffers forever. The timeout only applies while the body is still being
+    received – afterwards ``receive()`` is passed through untouched (streaming
+    responses use it to wait for the client to disconnect).
+    """
+
+    def __init__(self, app: ASGIApp, max_bytes: int = 16 * 1024, read_timeout_s: float = 15.0) -> None:
         self.app = app
         self.max_bytes = max_bytes
+        self.read_timeout_s = read_timeout_s
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -50,26 +59,42 @@ class BodySizeLimitMiddleware:
                     await _reject(send)
                     return
         received = 0
+        body_done = False
 
         async def limited() -> MutableMapping[str, Any]:
-            nonlocal received
-            message = await receive()
+            nonlocal received, body_done
+            if body_done:
+                return await receive()
+            try:
+                message = await asyncio.wait_for(receive(), timeout=self.read_timeout_s)
+            except TimeoutError:
+                raise _StalledError from None
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
                 if received > self.max_bytes:
                     raise _TooLargeError
+                body_done = not message.get("more_body", False)
+            else:
+                body_done = True
             return message
 
         try:
             await self.app(scope, limited, send)
         except _TooLargeError:
             await _reject(send)
+        except _StalledError:
+            await _reject(send, 408, b'{"detail":"Zeit\\u00fcberschreitung beim Senden der Anfrage."}')
 
 
 class _TooLargeError(Exception):
     pass
 
 
-async def _reject(send: Send) -> None:
-    await send({"type": "http.response.start", "status": 413, "headers": [(b"content-type", b"application/json")]})
-    await send({"type": "http.response.body", "body": b'{"detail":"Anfrage zu gro\\u00df."}'})
+class _StalledError(Exception):
+    pass
+
+
+async def _reject(send: Send, status: int = 413, body: bytes = b'{"detail":"Anfrage zu gro\\u00df."}') -> None:
+    headers = [(b"content-type", b"application/json"), (b"connection", b"close")]
+    await send({"type": "http.response.start", "status": status, "headers": headers})
+    await send({"type": "http.response.body", "body": body})

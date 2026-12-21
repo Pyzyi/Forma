@@ -100,3 +100,11 @@ export const LOAD_STATE: Record<string, { label: string; color: string; hint: st
 };
 
 export const ZONE_LABEL: Record<string, string> = { high: "Bereit", medium: "Moderat", low: "Erholung nötig" };
+
+/** Garmin's HRV status in plain German. */
+export const HRV_STATUS: Record<string, string> = { balanced: "ausgeglichen", unbalanced: "unausgeglichen", low: "niedrig", poor: "schwach" };
+
+/** Label for a key that comes from outside; ignores inherited names such as "constructor". */
+export function labelOf(map: Record<string, string>, key: string): string {
+  return Object.hasOwn(map, key) ? map[key] : key;
+}

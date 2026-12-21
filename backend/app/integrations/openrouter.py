@@ -71,7 +71,7 @@ STREAM_DEADLINE_S = 180.0  # wall clock for a whole streamed answer
 def _json(raw: bytes) -> Any:
     try:
         return json.loads(raw)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise IntegrationError("OpenRouter lieferte eine ungültige Antwort.") from exc
 
 
@@ -127,8 +127,7 @@ class OpenRouterClient:
         try:
             with self._http.stream(method, path, json=body) as resp:
                 if resp.status_code != 200:
-                    resp.read()
-                    raise _error_message(resp)
+                    raise _error_message(resp)  # the body is neither read nor needed
                 buf = bytearray()
                 for chunk in resp.iter_bytes():
                     buf += chunk
@@ -188,14 +187,13 @@ class OpenRouterClient:
         try:
             with self._http.stream("POST", "/chat/completions", json=body) as resp:
                 if resp.status_code != 200:
-                    resp.read()
-                    raise _error_message(resp)
+                    raise _error_message(resp)  # the body is neither read nor needed
                 for data in _sse_data(resp.iter_bytes()):
                     if data == "[DONE]":
                         return
                     try:
                         chunk = as_dict(json.loads(data))
-                    except ValueError:
+                    except (ValueError, RecursionError):
                         continue
                     if chunk.get("error"):
                         raise IntegrationError("Das Modell hat die Antwort abgebrochen.")

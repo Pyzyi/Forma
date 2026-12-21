@@ -177,7 +177,9 @@ def test_garmin_vo2max() -> None:
     assert garmin.normalize_vo2max({"generic": {"calendarDate": "2026-08-24", "vo2MaxPreciseValue": 51.26}}) == ("2026-08-24", 51.3)
     assert garmin.normalize_vo2max({"generic": {"calendarDate": "2026-08-24", "vo2MaxValue": 49}}) == ("2026-08-24", 49.0)
     assert garmin.normalize_vo2max({"generic": {"calendarDate": "bad", "vo2MaxValue": 49}}) is None
-    assert garmin.normalize_vo2max({"cycling": {"calendarDate": "2026-08-24", "vo2MaxValue": 49}}) is None
+    # Cyclists without a running estimate still get theirs; rowing is not comparable.
+    assert garmin.normalize_vo2max({"generic": None, "cycling": {"calendarDate": "2026-08-24", "vo2MaxValue": 49}}) == ("2026-08-24", 49.0)
+    assert garmin.normalize_vo2max({"rowing": {"calendarDate": "2026-08-24", "vo2MaxValue": 49}}) is None
 
 
 @pytest.mark.parametrize(
@@ -254,11 +256,15 @@ def test_garmin_jwt_expiry() -> None:
         part = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
         return f"eyJhbGciOiJub25lIn0.{part}.sig"
 
-    assert garmin._jwt_expiry(jwt({"exp": 1_800_000_000})) == 1_800_000_000
-    assert garmin._jwt_expiry(jwt({"exp": "soon"})) is None
-    assert garmin._jwt_expiry(jwt(["x"])) is None
-    assert garmin._jwt_expiry("no-dots") is None
-    assert garmin._jwt_expiry("a.!!!.c") is None
+    assert garmin._jwt_lifetime(jwt({"exp": 1_800_000_000})) == (1_800_000_000, None)
+    assert garmin._jwt_lifetime(jwt({"exp": 1_800_000_000, "iat": 1_799_913_600})) == (1_800_000_000, 1_799_913_600)
+    assert garmin._jwt_lifetime(jwt({"exp": "soon"})) == (None, None)
+    assert garmin._jwt_lifetime(jwt(["x"])) == (None, None)
+    assert garmin._jwt_lifetime("no-dots") == (None, None)
+    assert garmin._jwt_lifetime("a.!!!.c") == (None, None)
+    deep = "[" * 100_000 + "]" * 100_000  # RecursionError in json – must not escape
+    part = base64.urlsafe_b64encode(deep.encode()).decode().rstrip("=")
+    assert garmin._jwt_lifetime(f"a.{part}.c") == (None, None)
 
 
 # -- hevy ---------------------------------------------------------------------

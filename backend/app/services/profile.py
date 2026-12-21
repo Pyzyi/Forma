@@ -78,7 +78,7 @@ HEALTH_FIELDS: tuple[str, ...] = (
 def validate_value(field: str, value: Any) -> Any:
     spec = FIELDS.get(field)
     if spec is None:
-        raise ProfileValidationError(f"Unbekanntes Feld: {field}")
+        raise ProfileValidationError("Unbekanntes Feld.")
     if value is None:
         return None
     if spec.kind in ("number", "int"):
@@ -156,7 +156,7 @@ class ProfileService:
 
     def reset_to_synced(self, field: str) -> None:
         if field not in FIELDS:
-            raise ProfileValidationError(f"Unbekanntes Feld: {field}")
+            raise ProfileValidationError("Unbekanntes Feld.")
         self.store.delete_profile_field(f"manual:{field}")
 
     def effective(self, latest_body: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:

@@ -1,10 +1,13 @@
 <script lang="ts">
   import { ApiError, del, get, post, put } from "../../api";
   import { app } from "../../app.svelte";
+  import { NOT_SHARED, SHARED_DATA, recipients } from "../../consent";
   import { n } from "../../format";
   import type { AiModel, Connections, Settings } from "../../types";
   import Icon from "../Icon.svelte";
+  import InsecureNotice from "../InsecureNotice.svelte";
   import Modal from "../Modal.svelte";
+  import SharedData from "../SharedData.svelte";
   import Spinner from "../Spinner.svelte";
   import Toggle from "../Toggle.svelte";
 
@@ -35,6 +38,23 @@
     } catch (e) {
       app.toast(e instanceof ApiError ? e.message : "Speichern fehlgeschlagen.", "error");
     }
+  }
+
+  // Consent covers the recipients it was given for. Loosening a restriction
+  // widens them, so it needs a new confirmation (the server insists on it, too).
+  let loosen = $state<"ai_zdr" | "ai_only_mistral" | null>(null);
+  let loosenOpen = $state(false);
+
+  function setPrivacy(field: "ai_zdr" | "ai_only_mistral", value: boolean) {
+    if (!value && settings.ai_consent) {
+      loosen = field;
+      loosenOpen = true;
+    } else update({ [field]: value });
+  }
+
+  async function confirmLoosen() {
+    if (loosen) await update({ [loosen]: false, ai_consent: true });
+    loosenOpen = false;
   }
 
   async function connect(e: SubmitEvent) {
@@ -80,6 +100,7 @@
     <div class="skeleton sk"></div>
   {:else if !connected}
     <form class="stack" onsubmit={connect}>
+      <InsecureNotice />
       <p class="muted small">Der Coach nutzt Mistral-Modelle über OpenRouter. Lege unter openrouter.ai einen API-Schlüssel an und füge ihn hier ein. Er wird verschlüsselt gespeichert.</p>
       <div class="field">
         <label for="or-key">OpenRouter API-Key</label>
@@ -111,20 +132,33 @@
 <section class="card">
   <div class="card-head"><h2 class="title">Datenschutz der KI</h2></div>
   <div class="stack">
-    <Toggle checked={settings.ai_zdr} label="Zero Data Retention erzwingen" hint="Nur Endpunkte, die Anfragen weder speichern noch zum Training verwenden." onchange={(v) => update({ ai_zdr: v })} />
+    <Toggle bind:checked={() => settings.ai_zdr, () => {}} label="Zero Data Retention erzwingen" hint="Nur Endpunkte, die Anfragen weder speichern noch zum Training verwenden." onchange={(v) => setPrivacy("ai_zdr", v)} />
     <hr class="divider" />
-    <Toggle checked={settings.ai_only_mistral} label="Nur Mistral AI als Anbieter" hint="Keine Weiterleitung an Drittanbieter-Hosts; ohne Fallback." onchange={(v) => update({ ai_only_mistral: v })} />
+    <Toggle bind:checked={() => settings.ai_only_mistral, () => {}} label="Nur Mistral AI als Anbieter" hint="Keine Weiterleitung an Drittanbieter-Hosts; ohne Fallback." onchange={(v) => setPrivacy("ai_only_mistral", v)} />
     <hr class="divider" />
     <Toggle
-      checked={settings.ai_consent}
+      bind:checked={() => settings.ai_consent, () => {}}
       label="Einwilligung zur Übermittlung (Art. 9 DSGVO)"
       hint={settings.ai_consent
         ? `Erteilt am ${consentDate}. Widerruf jederzeit möglich – der Coach ist dann deaktiviert.`
-        : "Übermittelt werden: Alter, Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Stress, Schritte), die letzten Einheiten mit Übungen und Gewichten sowie deine Chatnachrichten – ohne Namen, Geburtsdatum oder Kennungen."}
+        : "Der Coach bleibt deaktiviert, bis du einwilligst."}
       onchange={(v) => update({ ai_consent: v }, v ? "Einwilligung erteilt" : "Einwilligung widerrufen")}
     />
+    <p class="hint">Übermittelt werden an {recipients(settings.ai_only_mistral, settings.ai_zdr)}: {SHARED_DATA}. {NOT_SHARED}</p>
+    <div><SharedData /></div>
   </div>
 </section>
+
+<Modal bind:open={loosenOpen} title="Einwilligung erweitern?">
+  <p class="muted small">
+    Deine Einwilligung gilt bisher für {recipients(settings.ai_only_mistral, settings.ai_zdr)}. Mit dieser Änderung gehen deine Gesundheitsdaten an
+    {recipients(loosen === "ai_only_mistral" ? false : settings.ai_only_mistral, loosen === "ai_zdr" ? false : settings.ai_zdr)}.
+  </p>
+  {#snippet footer()}
+    <button class="btn" onclick={() => (loosenOpen = false)}>Abbrechen</button>
+    <button class="btn btn-danger" onclick={confirmLoosen}>Ich willige ein</button>
+  {/snippet}
+</Modal>
 
 <Modal bind:open={removeOpen} title="OpenRouter-Schlüssel entfernen?">
   <p class="muted small">Der Schlüssel wird gelöscht und der Coach deaktiviert. Der Chatverlauf bleibt erhalten.</p>

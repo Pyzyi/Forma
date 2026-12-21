@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Annotated
 
 from fastapi import Depends, HTTPException, Request, Response, status
 
 from ..context import AppContext
 from ..core.auth import Session, csrf_matches
+from ..core.guard import DATA
 from ..core.http import client_ip
 
 # Over HTTPS the cookie carries the ``__Host-`` prefix: the browser then refuses
@@ -15,6 +18,8 @@ from ..core.http import client_ip
 # overwrite ("toss") it. Plain HTTP (LAN without TLS) cannot use the prefix.
 SESSION_COOKIE = "forma_session"
 SESSION_COOKIE_SECURE = "__Host-forma_session"
+DEVICE_COOKIE = "forma_device"
+DEVICE_COOKIE_SECURE = "__Host-forma_device"
 CSRF_HEADER = "x-csrf-token"
 
 
@@ -28,6 +33,10 @@ Ctx = Annotated[AppContext, Depends(get_ctx)]
 
 def session_token(request: Request) -> str | None:
     return request.cookies.get(SESSION_COOKIE_SECURE) or request.cookies.get(SESSION_COOKIE)
+
+
+def device_token(request: Request) -> str | None:
+    return request.cookies.get(DEVICE_COOKIE_SECURE) or request.cookies.get(DEVICE_COOKIE)
 
 
 def clear_session_cookies(response: Response) -> None:
@@ -51,6 +60,9 @@ def authenticated_session(request: Request, ctx: AppContext) -> Session | None:
 
 
 def require_session(request: Request, ctx: Ctx) -> Session:
+    # Taken before the session is checked: an erase from here on invalidates
+    # the writes of this request (see ``data_write``).
+    request.state.data_token = ctx.guard.token(DATA)
     session = ctx.sessions.validate(session_token(request))
     if session is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Nicht angemeldet.")
@@ -59,6 +71,15 @@ def require_session(request: Request, ctx: Ctx) -> Session:
     ctx.sessions.touch(session)
     request.state.session = session
     return session
+
+
+@contextmanager
+def data_write(request: Request, ctx: AppContext) -> Iterator[None]:
+    """Write user data – unless it was erased since this request was authenticated."""
+    with ctx.guard.current((DATA,), request.state.data_token) as ok:
+        if not ok:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Die Daten wurden zwischenzeitlich gelöscht.")
+        yield
 
 
 AuthSession = Annotated[Session, Depends(require_session)]

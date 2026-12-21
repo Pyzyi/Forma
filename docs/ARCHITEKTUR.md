@@ -8,7 +8,7 @@
         ▼
  ┌──────────────── Container (uid 10001, read-only, cap_drop ALL) ───────────────┐
  │ uvicorn / FastAPI                                                              │
- │   Middleware: Host-Validierung → Security-Header → GZip → Body-Limit (64 KiB)   │
+ │   Middleware: Host-Validierung → Security-Header → GZip → Body-Limit (16 KiB)   │
  │   api/        Auth · Profil · Verbindungen · Daten · Coach · Einstellungen      │
  │   services/   Sync-Scheduler · Profil-Herkunft · Analytik · Coach-Kontext       │
  │   integrations/ Garmin · Hevy · OpenRouter   (Fakes im Demo-/Testmodus)         │
@@ -22,7 +22,7 @@
  Ausgehend (nur HTTPS):  personal.connectapi.garmin.com · api.hevyapp.com · openrouter.ai (→ Mistral)
 ```
 
-**Bewusst schlank**: ein Prozess, keine Datenbank-Server, kein Redis, keine Worker-Container. Der Sync läuft als Hintergrund-Thread im selben Prozess. Das Frontend kommt ohne Laufzeit-Abhängigkeiten aus; Diagramme sind eigene SVG-Komponenten, die Schrift ist selbst gehostet. Im Leerlauf braucht der Container rund 50 MB RAM und fast keine CPU.
+**Bewusst schlank**: ein Prozess, keine Datenbank-Server, kein Redis, keine Worker-Container. Der Sync läuft als Hintergrund-Thread im selben Prozess. Das Frontend kommt ohne Laufzeit-Abhängigkeiten aus; Diagramme sind eigene SVG-Komponenten, die Schrift ist selbst gehostet. Im Leerlauf braucht der Container unter 100 MB RAM und fast keine CPU.
 
 ## Datenfluss
 
@@ -33,7 +33,7 @@
 2. **Deduplizierung**: Ein Hevy-Workout, das sich zeitlich mit einer Garmin-Krafteinheit überschneidet, wird mit ihr verknüpft. Angezeigt wird eine Einheit mit den Satzdaten aus Hevy und der Herzfrequenz aus Garmin.
 3. **Profil-Herkunft**: Jeder Profilwert hat eine Quelle (`sync:garmin`, `sync:hevy`, `manual`). Manuelle Werte haben Vorrang; „Zurücksetzen“ stellt den synchronisierten Wert wieder her. Beim Gewicht gewinnt die jeweils jüngste Messung.
 4. **Analytik** wird bei Abruf aus den entschlüsselten Daten berechnet; es gibt keine zweite, unverschlüsselte Kopie.
-5. **Coach**: Aus den Daten wird ein kompakter Kontext gebaut (Profil, 14 Tage Kennzahlen, letzte Einheiten, Bestwerte). Er geht nur nach Einwilligung an OpenRouter und ist in der App unter „Geteilte Daten“ vollständig einsehbar.
+5. **Coach**: Aus den Daten wird ein kompakter Kontext gebaut (Profil, 14 Tage Kennzahlen, letzte Einheiten, Belastung, Bestwerte). Er geht nur nach Einwilligung an OpenRouter und ist in der App unter „Geteilte Daten“ vorab einsehbar.
 
 ## Vertrauensgrenzen
 
@@ -58,9 +58,9 @@
 | **R**epudiation | Unklar, wer Daten exportiert oder gelöscht hat | Audit-Log (Login, Export, Löschung, Verbindungen, Einwilligung) ohne Gesundheitsdaten |
 | **I**nformation disclosure | Backup oder Datenträger gelangt in fremde Hände | Inhalte verschlüsselt, Schlüssel separat |
 | | DNS-Rebinding aus dem Browser | Host-Validierung |
-| | Abfluss an KI-Anbieter | Opt-in, Datenminimierung, ZDR und `data_collection: deny`, nur Mistral, keine Fallbacks |
+| | Abfluss an KI-Anbieter | Opt-in, Datenminimierung, `data_collection: deny`; ZDR und „nur Mistral“ voreingestellt, Lockerung nur mit neuer Einwilligung |
 | | Logs enthalten sensible Daten | Keine Bodies, Tokens oder Gesundheitswerte in Logs; Drittbibliotheken leise gestellt |
-| **D**enial of service | Große Anfragen oder Antworten | 64-KiB-Body-Limit, Antwortlimits (Garmin 8 MiB, Hevy 4 MiB, OpenRouter 2 MiB, Stream 512 KiB/180 s), begrenzte Seitenzahl beim Abruf |
+| **D**enial of service | Große Anfragen oder Antworten | 16-KiB-Body-Limit mit 15 s Lesezeit, 10 s Zeitlimit für Anfrage-Header, Antwortlimits (Garmin 8 MiB, Hevy 4 MiB, OpenRouter 2 MiB, Stream 512 KiB/180 s), begrenzte Seitenzahl beim Abruf |
 | | Argon2-Speicherverbrauch durch parallele Logins | max. 2 parallele Hash-Berechnungen, danach 503 |
 | | Ressourcenhunger auf dem NAS | Container-Limits für RAM, CPU und PIDs |
 | **E**levation of privilege | Ausbruch aus der Anwendung | Nicht-Root, read-only, keine Capabilities, `no-new-privileges`, kein Shell-Aufruf im Code |

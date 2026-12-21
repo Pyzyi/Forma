@@ -6,7 +6,7 @@
   import Icon from "../lib/components/Icon.svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import Modal from "../lib/components/Modal.svelte";
-  import Spinner from "../lib/components/Spinner.svelte";
+  import SharedData from "../lib/components/SharedData.svelte";
 
   type Msg = { id: number | string; role: "user" | "assistant"; content: string; error?: boolean };
   type Status = { configured: boolean; consent: boolean; model: string | null };
@@ -27,8 +27,6 @@
   let controller: AbortController | null = null;
   let scroller: HTMLDivElement | undefined = $state();
   let textarea: HTMLTextAreaElement | undefined = $state();
-  let contextOpen = $state(false);
-  let contextText = $state<string | null>(null);
   let clearOpen = $state(false);
 
   async function load() {
@@ -36,7 +34,7 @@
       status = await get<Status>("/api/coach/status");
       if (status.configured && status.consent) {
         const r = await get<{ messages: { id: number; role: "user" | "assistant"; content: string }[] }>("/api/coach/messages");
-        messages = r.messages.reverse();
+        messages = r.messages;
         await scrollDown();
       }
     } catch (e) {
@@ -112,16 +110,6 @@
     textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
   }
 
-  async function openContext() {
-    contextOpen = true;
-    contextText = null;
-    try {
-      contextText = (await get<{ context: string }>("/api/coach/context")).context;
-    } catch (e) {
-      contextText = e instanceof ApiError ? e.message : "Kontext konnte nicht geladen werden.";
-    }
-  }
-
   async function clearHistory() {
     try {
       await del("/api/coach/messages");
@@ -145,7 +133,7 @@
     {#if status?.configured && status.consent}
       <div class="row actions">
         <span class="pill" title="Modell"><Icon name="sparkle" size={12} /> {modelName}</span>
-        <button class="btn btn-ghost btn-sm" onclick={openContext}><Icon name="eye" size={15} /> Geteilte Daten</button>
+        <SharedData />
         {#if messages.length}
           <button class="icon-btn" title="Verlauf löschen" aria-label="Verlauf löschen" onclick={() => (clearOpen = true)}><Icon name="trash" size={16} /></button>
         {/if}
@@ -161,12 +149,13 @@
       <h2 class="title">{status.configured ? "Einwilligung erforderlich" : "KI-Coach einrichten"}</h2>
       <p class="muted small">
         {#if status.configured}
-          Damit der Coach antworten kann, werden ausgewählte, minimierte Gesundheitsdaten an Mistral AI (über OpenRouter) übermittelt. Dafür ist deine ausdrückliche Einwilligung nach Art. 9 DSGVO nötig.
+          Damit der Coach antworten kann, werden ausgewählte Gesundheits- und Trainingsdaten an OpenRouter und den dort gewählten KI-Anbieter übermittelt. Dafür ist deine ausdrückliche Einwilligung nach Art. 9 DSGVO nötig. Welche Daten das wären, kannst du dir vorher ansehen.
         {:else}
-          Hinterlege einen OpenRouter-API-Schlüssel und wähle ein Mistral-Modell. Deine Daten werden nur minimiert, ohne Namen oder Kennungen und mit Zero Data Retention übermittelt.
+          Hinterlege einen OpenRouter-API-Schlüssel und wähle ein Mistral-Modell. Übermittelt wird erst etwas, wenn du ausdrücklich einwilligst. Voreingestellt sind Mistral AI als einziger Anbieter und Zero Data Retention.
         {/if}
       </p>
       <a class="btn btn-primary" href="/settings" {@attach link}>Zu den Einstellungen</a>
+      {#if status.configured}<SharedData />{/if}
     </section>
   {:else}
     <section class="card chat">
@@ -224,15 +213,6 @@
     </section>
   {/if}
 </div>
-
-<Modal bind:open={contextOpen} title="An die KI übermittelte Daten" wide>
-  <p class="muted small">Genau dieser Datenblock wird zusammen mit deiner Frage an das Modell gesendet, dazu die letzten 20 Nachrichten dieses Chats. Keine Namen, kein Geburtsdatum, keine Geräte- oder Konto-Kennungen, keine GPS-Daten.</p>
-  {#if contextText === null}
-    <div class="center"><Spinner size={22} /></div>
-  {:else}
-    <pre class="context">{contextText}</pre>
-  {/if}
-</Modal>
 
 <Modal bind:open={clearOpen} title="Verlauf löschen?">
   <p class="muted small">Alle gespeicherten Coach-Nachrichten werden unwiderruflich gelöscht.</p>
@@ -326,6 +306,7 @@
     min-width: 0;
     padding-top: 3px;
     line-height: 1.55;
+    overflow-wrap: anywhere;
   }
   .msg.error .bubble {
     color: var(--c-poor);
@@ -420,23 +401,6 @@
   .disclaimer {
     text-align: center;
     padding: 8px 20px 14px;
-  }
-  .context {
-    margin-top: 14px;
-    padding: 16px;
-    border-radius: var(--r-md);
-    background: var(--fill);
-    font-size: 12.5px;
-    line-height: 1.55;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    max-height: 60vh;
-    overflow: auto;
-  }
-  .center {
-    display: grid;
-    place-items: center;
-    padding: 32px;
   }
   @media (max-width: 860px) {
     .coach {

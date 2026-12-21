@@ -149,17 +149,17 @@ def test_profile_api_flow(client: TestClient, auth: dict[str, str]) -> None:
     assert r.status_code == 422
 
     r = client.post("/api/connections/garmin", json={"api_key": "demo-garmin-personal-api-key-0000"}, headers=auth)
-    # Garmin's Personal API provides heart-rate settings and VO2max right away …
-    assert r.json() == {"status": "connected", "detected": ["lactate_threshold_hr", "max_hr", "vo2max"]}
+    # Garmin's Personal API provides heart-rate settings, VO2max and the latest weigh-in right away …
+    assert r.json() == {"status": "connected", "detected": ["body_fat_percent", "lactate_threshold_hr", "max_hr", "vo2max", "weight_kg"]}
     connect_all(client, auth)
     view = client.get("/api/profile", headers=auth).json()
     assert view["fields"]["vo2max"]["source"] == "garmin"
-    # … but no birth date, sex, height or weight – onboarding asks for those.
+    assert view["fields"]["weight_kg"]["source"] == "garmin"
+    # … but no birth date, sex or height – onboarding asks for those.
     assert set(view["missing_required"]) == {
         "birth_date",
         "sex",
         "height_cm",
-        "weight_kg",
         "experience_level",
         "goals",
         "days_per_week",

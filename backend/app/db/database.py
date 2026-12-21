@@ -7,11 +7,14 @@ bound parameters; there is no string-built SQL anywhere in the code base.
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 import sqlite3
 import threading
 from collections.abc import Iterator
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 MIGRATIONS: list[str] = [
     # 1 – initial schema
@@ -101,6 +104,19 @@ MIGRATIONS: list[str] = [
     );
     CREATE INDEX ix_audit_ts ON audit_log(ts);
     """,
+    # 2: browsers of the owner that logged in successfully before. Only the
+    # SHA-256 of the random device token is stored; it exempts the device from
+    # the global brute-force ceilings but grants no access by itself.
+    """
+    CREATE TABLE trusted_devices (
+        token_hash BLOB    PRIMARY KEY,
+        created_at INTEGER NOT NULL,
+        last_seen  INTEGER NOT NULL
+    );
+    -- Login tokens of the former unofficial Garmin client; the official
+    -- Personal API replaced it and nothing reads them any more.
+    DELETE FROM secrets WHERE name = 'garmin_tokens';
+    """,
 ]
 
 
@@ -159,9 +175,23 @@ class Database:
             with self._write_lock:
                 conn.executescript(f"BEGIN;\n{script}\nPRAGMA user_version = {index};\nCOMMIT;")
 
+    def checkpoint(self) -> None:
+        """Move the write-ahead log into the database file and empty it.
+
+        After deletions, so the old content disappears from both files
+        (``secure_delete`` overwrites the freed pages); before shutdown, so the
+        database file is complete on its own.
+        """
+        with self._write_lock:
+            self._checkpoint()
+
+    def _checkpoint(self) -> None:
+        busy = self.conn().execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]
+        if busy:
+            log.warning("WAL checkpoint incomplete (database busy); the next one catches up")
+
     def vacuum(self) -> None:
         with self._write_lock:
-            conn = self.conn()
-            conn.execute("VACUUM")
+            self.conn().execute("VACUUM")
             # Erased rows would otherwise survive as old frames in the -wal file.
-            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            self._checkpoint()

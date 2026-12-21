@@ -3,7 +3,7 @@
   import { app } from "../lib/app.svelte";
   import { avg, hm, longDate, n, zoneColor } from "../lib/format";
   import { link } from "../lib/router.svelte";
-  import { LOAD_STATE, ZONE_LABEL } from "../lib/labels";
+  import { HRV_STATUS, LOAD_STATE, ZONE_LABEL, labelOf } from "../lib/labels";
   import type { Brief, Dashboard } from "../lib/types";
   import Icon from "../lib/components/Icon.svelte";
   import Ring from "../lib/components/Ring.svelte";
@@ -185,7 +185,7 @@
       </section>
 
       <section class="card tile">
-        <div class="tile-head"><span class="tile-ico" style:color="var(--c-hrv)"><Icon name="hrv" size={16} /></span><span class="eyebrow">HRV</span>{#if data.hrv?.status}<span class="pill">{data.hrv.status === "balanced" ? "ausgeglichen" : data.hrv.status === "unbalanced" ? "unausgeglichen" : data.hrv.status}</span>{/if}</div>
+        <div class="tile-head"><span class="tile-ico" style:color="var(--c-hrv)"><Icon name="hrv" size={16} /></span><span class="eyebrow">HRV</span>{#if data.hrv?.status}<span class="pill">{labelOf(HRV_STATUS, data.hrv.status)}</span>{/if}</div>
         <p class="metric num">{data.hrv?.last_night ?? "–"}<small>ms</small>
           {#if delta(data.hrv?.last_night, hrvAvg)}{const d = $derived(delta(data.hrv?.last_night, hrvAvg))}<span class={["delta", { pos: d?.up }]}>{d?.text}</span>{/if}
         </p>

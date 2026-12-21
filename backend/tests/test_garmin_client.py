@@ -163,24 +163,24 @@ def test_token_lifetime_is_capped_and_unknown_expiry_is_short(server: FakeGarmin
     clock[0] += 0.5 * 3600
     c2.token(KEY)
     assert len(exchanges) == 1
-    clock[0] += 1.0 * 3600  # unknown lifetime → used for one hour only
+    clock[0] += 1.0 * 3600  # unknown lifetime → re-issued within two hours
     c2.token(KEY)
     assert len(exchanges) == 2
-    assert c2.key_expires_at() is None  # an unknown lifetime says nothing about the key
+    assert c2.key_expires_at(KEY) is None  # an unknown lifetime says nothing about the key
 
 
 def test_short_lived_token_reveals_key_expiry_without_hammering(connector: GarminConnector, server: FakeGarminServer) -> None:
     connector.token(KEY)
-    assert connector.key_expires_at() is None  # normal 24 h token
+    assert connector.key_expires_at(KEY) is None  # normal 24 h token
     server.token_lifetime = 1800  # key expires in 30 minutes
     connector.token(KEY, force=True)
-    assert connector.key_expires_at() == int(NOW + 1800)
+    assert connector.key_expires_at(KEY) == int(NOW + 1800)
     issued = server.tokens_issued
     for _ in range(20):
         connector.token(KEY)
     assert server.tokens_issued == issued  # not re-issued on every request
     connector.forget_token()
-    assert connector.key_expires_at() is None
+    assert connector.key_expires_at(KEY) is None
 
 
 # -- data calls ---------------------------------------------------------------------
@@ -314,7 +314,7 @@ def test_activities_are_paged_and_minimised(connector: GarminConnector, server: 
 
     server.routes = {"/activitylist-service/activities/search/activities": handler}
     out = connector.session(KEY).activities("2026-07-01", "2026-08-01")
-    assert pages == ["0", "2", "4"]
+    assert pages == ["0", "2", "4", "6"]  # until an empty page, not just a short one
     assert [a[0] for a in out] == [f"garmin:{100 + i}" for i in range(5)]
     assert all("startLatitude" not in a[2] for a in out)
 
@@ -358,3 +358,130 @@ def test_secrets_never_reach_the_logs(connector: GarminConnector, server: FakeGa
     session.days("2026-08-01", "2026-08-01")
     token = connector.token(KEY)
     assert KEY not in caplog.text and token not in caplog.text
+
+
+# -- hardening (Garmin audit) --------------------------------------------------------
+
+
+class _Chunks(httpx.SyncByteStream):
+    """A response body that arrives in pieces, like a real network stream."""
+
+    def __init__(self, *chunks: bytes) -> None:
+        self.chunks = chunks
+        self.sent = 0
+
+    def __iter__(self) -> Any:
+        for c in self.chunks:
+            self.sent += len(c)
+            yield c
+
+
+def test_gzip_bomb_is_stopped_while_decompressing(connector: GarminConnector, server: FakeGarminServer) -> None:
+    import zlib
+
+    packer = zlib.compressobj(9, zlib.DEFLATED, 31)
+    bomb = packer.compress(b"[" + b"0," * (64 * 1024 * 1024)) + packer.flush()  # 128 MiB → ~130 KiB
+    body = _Chunks(bomb)
+    server.routes = {"/hrv-service/hrv/daily/": lambda r: httpx.Response(200, headers={"content-encoding": "gzip"}, stream=body)}
+    session = connector.session(KEY)
+    _, complete = session.days("2026-08-01", "2026-08-01")
+    assert not complete and session.failed_calls == 1
+
+
+def test_gzip_body_is_decoded(connector: GarminConnector, server: FakeGarminServer) -> None:
+    import gzip
+
+    data = gzip.compress(json.dumps({"hrvSummaries": [{"calendarDate": "2026-08-01", "lastNightAvg": 60}]}).encode())
+    server.routes = {
+        "/hrv-service/hrv/daily/": lambda r: httpx.Response(200, headers={"content-encoding": "gzip"}, stream=_Chunks(data[:7], data[7:]))
+    }
+    days, complete = connector.session(KEY).days("2026-08-01", "2026-08-01")
+    assert complete and days == {"2026-08-01": {"hrv": {"last_night": 60}}}
+
+
+def test_token_response_size_is_capped_while_streaming(server: FakeGarminServer) -> None:
+    body = _Chunks(*([b"A" * 65536] * 200))
+
+    def token(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=body)
+
+    c = GarminConnector(transport=httpx.MockTransport(token), clock=lambda: NOW)
+    with pytest.raises(IntegrationError):
+        c.token(KEY)
+    assert body.sent < 200 * 65536  # stopped early, not read to the end
+
+
+def test_deeply_nested_json_is_a_soft_failure(connector: GarminConnector, server: FakeGarminServer) -> None:
+    deep = b"[" * 200_000 + b"]" * 200_000
+    server.routes = {"/hrv-service/hrv/daily/": lambda r: httpx.Response(200, content=deep)}
+    session = connector.session(KEY)
+    _, complete = session.days("2026-08-01", "2026-08-01")
+    assert not complete and session.failed_calls == 1
+
+
+def test_denied_data_set_is_reported_not_retried(connector: GarminConnector, server: FakeGarminServer) -> None:
+    server.routes = {"/hrv-service/hrv/daily/": lambda r: httpx.Response(403)}
+    session = connector.session(KEY)
+    _, complete = session.days("2026-08-01", "2026-08-01")
+    assert complete and session.failed_calls == 0
+    assert session.denied == {"HRV"}
+
+
+def test_clock_skew_neither_hammers_nor_fakes_a_key_expiry() -> None:
+    issued: list[int] = []
+
+    def token(req: httpx.Request) -> httpx.Response:
+        issued.append(1)
+        # Garmin's clock: a normal 24 h token. Ours runs two days ahead.
+        claims = {"iat": int(NOW), "exp": int(NOW + 86400)}
+        part = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        return httpx.Response(200, text=f"eyJhbGciOiJSUzI1NiJ9.{part}.c2ln")
+
+    clock = [NOW + 2 * 86400]
+    c = GarminConnector(transport=httpx.MockTransport(token), clock=lambda: clock[0])
+    for _ in range(10):
+        c.token(KEY)
+    assert len(issued) == 1
+    assert c.key_expires_at(KEY) is None  # a 24 h token says nothing about the key
+
+
+def test_expired_exp_without_iat_is_not_reissued_per_call() -> None:
+    issued: list[int] = []
+
+    def token(req: httpx.Request) -> httpx.Response:
+        issued.append(1)
+        return httpx.Response(200, text=jwt(NOW - 3600, len(issued)))
+
+    c = GarminConnector(transport=httpx.MockTransport(token), clock=lambda: NOW)
+    for _ in range(10):
+        c.token(KEY)
+    assert len(issued) == 1
+    assert c.key_expires_at(KEY) is None
+
+
+def test_replaced_key_keeps_its_own_token_and_expiry(connector: GarminConnector, server: FakeGarminServer) -> None:
+    other = KEY[:-1] + "Z"
+    server.token_lifetime = 1800
+    connector.token(KEY)
+    with pytest.raises(IntegrationError):
+        connector.token(other)  # an old key still used by a running sync
+    assert connector.key_expires_at(KEY) == int(NOW + 1800)
+    assert connector.key_expires_at(other) is None
+    assert connector.key_expires_at(None) is None
+
+
+def test_profile_takes_the_latest_weight(connector: GarminConnector, server: FakeGarminServer) -> None:
+    server.routes = {
+        "/weight-service/weight/all/": _json(
+            [
+                {"calendarDate": "2026-07-30", "weight": 80500, "timestampGMT": 1},
+                {"calendarDate": "2026-08-01", "weight": 80100, "bodyFat": 17.2, "timestampGMT": 2},
+            ]
+        )
+    }
+    assert connector.session(KEY).profile() == {"weight_kg": 80.1, "body_fat_percent": 17.2}
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("NONE", None), ("INVALID", None), ("LOW", "low"), ("POOR", "poor")])
+def test_hrv_placeholder_statuses_are_dropped(raw: str, expected: str | None) -> None:
+    assert garmin.normalize_hrv({"lastNightAvg": 50, "status": raw}).get("status") == expected

@@ -5,6 +5,7 @@
   import { FIELD_LABELS } from "../../labels";
   import type { Connections, SourceState } from "../../types";
   import Icon from "../Icon.svelte";
+  import InsecureNotice from "../InsecureNotice.svelte";
   import Modal from "../Modal.svelte";
   import Spinner from "../Spinner.svelte";
 
@@ -24,7 +25,6 @@
   let busy = $state(false);
   let error = $state<string | null>(null);
   let apiKey = $state("");
-  const EXPIRY_WARN_S = 14 * 86400;
 
   async function load() {
     try {
@@ -85,13 +85,14 @@
   function stateOf(s: SourceState): { label: string; tone: "good" | "warn" | "bad" | "off" } {
     if (!s.connected) return { label: "Nicht verbunden", tone: "off" };
     if (s.needs_reauth) return { label: "Neuer Schlüssel nötig", tone: "bad" };
-    if (s.last_error) return { label: "Fehler beim letzten Sync", tone: "warn" };
+    if (s.last_error) return { label: "Hinweis vom letzten Sync", tone: "warn" };
     return { label: "Verbunden", tone: "good" };
   }
 </script>
 
 <section class="card">
   <div class="card-head"><h2 class="title">Datenquellen</h2></div>
+  <InsecureNotice />
   {#if !conns}
     <div class="skeleton sk"></div>
   {:else}
@@ -109,8 +110,8 @@
           {#if s.connected}
             <p class="tiny muted">Letzter erfolgreicher Sync: {relative(s.last_success)}</p>
           {/if}
-          {#if kind === "garmin" && conns.garmin.connected && conns.garmin.key_expires_at && conns.garmin.key_expires_at - Date.now() / 1000 < EXPIRY_WARN_S}
-            <p class="tiny err">API-Schlüssel läuft am {calendarDate(conns.garmin.key_expires_at)} ab – rechtzeitig in Garmin Connect einen neuen erstellen.</p>
+          {#if kind === "garmin" && conns.garmin.connected && conns.garmin.key_expires_at}
+            <p class="tiny err">API-Schlüssel läuft am {calendarDate(conns.garmin.key_expires_at)} ab. Bitte in Garmin Connect einen neuen erstellen.</p>
           {/if}
           {#if s.last_error}<p class="tiny err">{s.last_error}</p>{/if}
         </div>

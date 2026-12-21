@@ -6,8 +6,9 @@
 #
 # Then open http://<server-ip>:8470 and finish the onboarding.
 # Data:  /DATA/AppData/forma/data   (encrypted secrets, health data)
-# Key:   /DATA/AppData/forma/keys   (master key – back it up SEPARATELY and keep it
-#                                    out of AppData backups that also contain data/)
+# Key:   /DATA/.forma-keys          (master key – deliberately OUTSIDE AppData, so an
+#                                    AppData backup never holds data and key together;
+#                                    back it up separately)
 
 name: forma
 
@@ -25,7 +26,9 @@ x-hardening: &hardening
 
 services:
   # One-shot: hands the bind-mounted folders to the unprivileged app user
-  # (ZimaOS creates them as root). Only CHOWN/FOWNER, then it exits.
+  # (ZimaOS creates them as root). Runs on every "compose up" and must stay
+  # idempotent: DAC_READ_SEARCH lets it descend into the 0700 folders it already
+  # handed over. No network, read-only root, exits immediately.
   forma-init:
     <<: *hardening
     image: forma:latest
@@ -34,11 +37,12 @@ services:
     cap_add:
       - CHOWN
       - FOWNER
+      - DAC_READ_SEARCH
     network_mode: none
     entrypoint: ["sh", "-c", "chown -R 10001:10001 /data /keys && chmod 0700 /data /keys"]
     volumes:
       - /DATA/AppData/forma/data:/data
-      - /DATA/AppData/forma/keys:/keys
+      - /DATA/.forma-keys:/keys
     restart: "no"
 
   forma:
@@ -67,7 +71,7 @@ services:
       FORMA_LOG_LEVEL: INFO
     volumes:
       - /DATA/AppData/forma/data:/data
-      - /DATA/AppData/forma/keys:/keys
+      - /DATA/.forma-keys:/keys
     tmpfs:
       - /tmp:size=16m,mode=1777
     mem_limit: 384m

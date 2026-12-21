@@ -11,13 +11,15 @@ from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
 from .. import __version__
+from ..core import guard
 from ..core.auth import SetupCode
-from ..core.crypto import KeyRing, rotate_master_key
+from ..core.crypto import KeyRing, erase_and_rotate
+from ..db.store import AUDIT_KEEP_TOTAL
 from ..integrations.base import IntegrationError
 from ..integrations.openrouter import validate_model
 from ..services.profile import HEALTH_FIELDS
 from .auth import begin_attempt, check_password
-from .deps import AuthSession, Ctx, clear_session_cookies, ip_of
+from .deps import AuthSession, Ctx, clear_session_cookies, data_write
 
 router = APIRouter(prefix="/api", tags=["settings"])
 
@@ -57,31 +59,38 @@ def get_settings(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
 
 
 @router.put("/settings")
-def update_settings(body: SettingsUpdate, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+def update_settings(body: SettingsUpdate, request: Request, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     changes = body.model_dump(exclude_none=True)
     if "ai_model" in changes:
         try:
             validate_model(changes["ai_model"])
         except IntegrationError as exc:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    if "ai_consent" in changes:
-        changes["ai_consent_at"] = int(datetime.now(UTC).timestamp()) if changes["ai_consent"] else None
-        ctx.store.audit("privacy.ai_consent_" + ("given" if changes["ai_consent"] else "withdrawn"))
-    if changes:
-        ctx.store.set_settings(changes)
-        ctx.store.audit("settings.updated", ",".join(sorted(changes))[:200])
+    with data_write(request, ctx):
+        current = _settings(ctx)
+        # Consent covers the recipients and retention it was given for. Loosening
+        # either needs a new one, sent along with the change.
+        widened = any(changes.get(k) is False and current[k] for k in ("ai_zdr", "ai_only_mistral"))
+        if widened and current["ai_consent"] and "ai_consent" not in changes:
+            changes["ai_consent"] = False
+        if "ai_consent" in changes:
+            changes["ai_consent_at"] = int(datetime.now(UTC).timestamp()) if changes["ai_consent"] else None
+            ctx.store.audit("privacy.ai_consent_" + ("given" if changes["ai_consent"] else "withdrawn"))
+        if changes:
+            ctx.store.set_settings(changes)
+            ctx.store.audit("settings.updated", ",".join(sorted(changes))[:200])
     return get_settings(ctx, _)
 
 
 async def _confirm(ctx: Ctx, request: Request, password: str) -> None:
     """Re-authentication for sensitive actions, with the same throttling as login."""
-    ip = ip_of(request, ctx)
-    begin_attempt(ctx, ip)
+    key = begin_attempt(ctx, request)
     row = ctx.db.conn().execute("SELECT password_hash FROM app_user WHERE id = 1").fetchone()
     if not await check_password(row["password_hash"] if row else None, password):
-        ctx.throttle.fail(ip)
+        ctx.throttle.fail(key)
+        ctx.store.audit("privacy.confirm_failed")
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Passwort ist falsch.")
-    ctx.throttle.success(ip)
+    ctx.throttle.success(key)
 
 
 @router.post("/privacy/export")
@@ -92,6 +101,7 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
     def collect() -> dict[str, Any]:
         far_past, far_future = "1900-01-01", "2999-12-31"
         acts = ctx.store.get_activities(0, 10**11)
+        account = dict(ctx.db.conn().execute("SELECT created_at, password_changed_at FROM app_user WHERE id = 1").fetchone() or {})
         return {
             "exported_at": datetime.now(UTC).isoformat(),
             "format": "forma-export-v1",
@@ -109,7 +119,12 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
                 "hevy": ctx.store.has_secret("hevy_api_key"),
                 "openrouter": ctx.store.has_secret("openrouter_api_key"),
             },
-            "audit_log": ctx.store.get_audit(limit=2000),
+            "account": account,
+            "sessions": [{k: v for k, v in x.items() if k != "id"} for x in ctx.sessions.list()],
+            "known_devices": ctx.devices.list(),
+            "audit_log": ctx.store.get_audit(limit=AUDIT_KEEP_TOTAL),
+            "damaged_records": ctx.store.damaged_records(),
+            "notes": "Nicht enthalten: Passwort-Hash, Sitzungs- und Geräte-Tokens, API-Schlüssel.",
         }
 
     data = await run_in_threadpool(collect)
@@ -130,7 +145,9 @@ async def erase_health(body: PasswordConfirm, request: Request, ctx: Ctx, _: Aut
     def erase() -> bool:
         with ctx.sync.paused() as ok:  # no sync may write while (or right after) we delete
             if ok:
-                ctx.store.erase_health_data(HEALTH_FIELDS)
+                # Late writes (a coach answer still streaming, a briefing) are dropped.
+                with ctx.guard.change(guard.DATA, guard.COACH):
+                    ctx.store.erase_health_data(HEALTH_FIELDS)
                 ctx.db.vacuum()
             return ok
 
@@ -149,13 +166,17 @@ async def erase_all(body: PasswordConfirm, request: Request, response: Response,
         with ctx.sync.paused() as ok:
             if not ok:
                 return False, False
-            ctx.store.erase_everything()
-            # Old copies of the database (backups, snapshots) must not stay
-            # decryptable with the key that is still on disk.
-            new_key = rotate_master_key(ctx.settings.key_file, ctx.settings.master_key_b64)
-            if new_key is not None:
-                ctx.store.keys = KeyRing(new_key)
-            ctx.store.write_key_check()
+            # Every late write (coach answer, briefing, a key being validated,
+            # a Garmin profile) from before the reset is dropped.
+            with ctx.guard.change(*guard.ALL_SCOPES):
+                # Old copies of the database (backups, snapshots) must not stay
+                # decryptable with the key that is still on disk.
+                new_key = erase_and_rotate(ctx.settings.key_file, ctx.settings.master_key_b64, ctx.store.erase_everything)
+                ctx.integrations.garmin.forget_token()
+                ctx.throttle.forget_trusted()
+                if new_key is not None:
+                    ctx.store.keys = KeyRing(new_key)
+                ctx.store.write_key_check()
             return True, new_key is not None
 
     done, rotated = await run_in_threadpool(erase)
@@ -164,8 +185,8 @@ async def erase_all(body: PasswordConfirm, request: Request, response: Response,
     ctx.setup_code = SetupCode(ctx.settings.setup_code)
     ctx.setup_code.announce()
     clear_session_cookies(response)
-    # key_rotated is False when the key comes from FORMA_MASTER_KEY: the operator
-    # has to replace it, otherwise old backups stay decryptable.
+    # key_rotated is False when the key comes from FORMA_MASTER_KEY or a
+    # read-only file: the operator has to replace it, otherwise old backups stay decryptable.
     return {"ok": True, "key_rotated": rotated}
 
 

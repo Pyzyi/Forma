@@ -5,11 +5,11 @@
 # pinned (hash-verified) dependencies, the application code and the compiled
 # frontend. No compilers, no package caches, no Node.js.
 
-ARG PYTHON_IMAGE=python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
-ARG NODE_IMAGE=node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400
+# Base images are pinned by digest directly in each FROM line, so Dependabot
+# can propose updates (it does not rewrite ARG-based FROM references).
 
 # ---------------------------------------------------------------- frontend
-FROM ${NODE_IMAGE} AS frontend
+FROM node:22-alpine@sha256:83d923b3c7447fd998cbada9d918d67f64efc7375a104f4ce681f0e8cd496400 AS frontend
 WORKDIR /src
 COPY frontend/package.json frontend/package-lock.json ./
 # Optional: behind a TLS-inspecting proxy pass its CA as a build secret
@@ -22,7 +22,7 @@ COPY frontend/ ./
 RUN npm run build
 
 # ---------------------------------------------------------------- python deps
-FROM ${PYTHON_IMAGE} AS deps
+FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS deps
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 RUN python -m venv /opt/venv
 COPY backend/requirements.lock /tmp/requirements.lock
@@ -31,7 +31,7 @@ RUN /opt/venv/bin/pip install --require-hashes --only-binary=:all: -r /tmp/requi
  && /opt/venv/bin/pip uninstall -y pip setuptools wheel 2>/dev/null || true
 
 # ---------------------------------------------------------------- runtime
-FROM ${PYTHON_IMAGE} AS runtime
+FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS runtime
 
 LABEL org.opencontainers.image.title="Forma" \
       org.opencontainers.image.description="Self-hosted health and training dashboard for Garmin and Hevy with an optional Mistral coach" \
@@ -46,6 +46,7 @@ ENV PATH="/opt/venv/bin:${PATH}" \
     FORMA_DATA_DIR=/data \
     FORMA_KEY_FILE=/keys/master.key \
     FORMA_STATIC_DIR=/app/static \
+    FORMA_HOST=0.0.0.0 \
     FORMA_PORT=8080
 
 # Unprivileged, fixed IDs so volume permissions are predictable. The base
@@ -61,6 +62,7 @@ COPY --from=deps /opt/venv /opt/venv
 WORKDIR /app
 COPY --chown=root:root backend/app ./app
 COPY --from=frontend --chown=root:root /src/dist ./static
+COPY --chown=root:root LICENSE THIRD_PARTY_NOTICES.md ./
 # Pre-compile bytecode: the container runs with a read-only root filesystem.
 RUN python -m compileall -q /app/app /opt/venv/lib \
  && find /app -type d -exec chmod 0755 {} + \

@@ -2,12 +2,15 @@
   import { onMount } from "svelte";
   import { ApiError, get, post, put } from "../lib/api";
   import { app } from "../lib/app.svelte";
+  import { NOT_SHARED, SHARED_DATA, recipients } from "../lib/consent";
   import { n } from "../lib/format";
   import { EQUIPMENT, FIELD_LABELS, GOALS, LEVELS, SEX, SPORTS, TONES } from "../lib/labels";
   import type { AiModel, Connections, ProfileView } from "../lib/types";
   import Icon from "../lib/components/Icon.svelte";
+  import InsecureNotice from "../lib/components/InsecureNotice.svelte";
   import Logo from "../lib/components/Logo.svelte";
   import Segmented from "../lib/components/Segmented.svelte";
+  import SharedData from "../lib/components/SharedData.svelte";
   import SourceBadge from "../lib/components/SourceBadge.svelte";
   import Spinner from "../lib/components/Spinner.svelte";
   import Toggle from "../lib/components/Toggle.svelte";
@@ -131,9 +134,8 @@
 
   const connectGarmin = () =>
     run(async () => {
-      const key = garminKey.trim();
-      garminKey = "";
-      const res = await post<{ status: string; detected?: string[] }>("/api/connections/garmin", { api_key: key });
+      const res = await post<{ status: string; detected?: string[] }>("/api/connections/garmin", { api_key: garminKey.trim() });
+      garminKey = ""; // kept after an error, so it need not be pasted again
       detected = res.detected ?? [];
       await refreshConnections();
     });
@@ -200,6 +202,14 @@
       next();
     });
 
+  // Also withdraws a consent given earlier in this onboarding (e.g. before a reload).
+  const skipConsent = () =>
+    run(async () => {
+      await put("/api/settings", { ai_consent: false });
+      consent = false;
+      next();
+    });
+
   const finish = () =>
     run(async () => {
       await post("/api/onboarding/complete");
@@ -240,6 +250,7 @@
       <p class="eyebrow">{meta.eyebrow}</p>
       <h1 class="title-xl">{meta.title}</h1>
       <p class="lead muted">{meta.text}</p>
+      {#if ["account", "garmin", "hevy", "coach"].includes(step)}<InsecureNotice />{/if}
 
       {#if step === "account"}
         <div class="stack">
@@ -257,7 +268,7 @@
             <div class="meter" aria-hidden="true">
               {#each [0, 1, 2, 3] as i (i)}<span class={{ on: strength > i, s1: strength <= 1, s2: strength === 2 || strength === 3, s4: strength === 4 }}></span>{/each}
             </div>
-            <p class="hint">Mindestens 12 Zeichen. Eine Passphrase aus mehreren Wörtern ist ideal.</p>
+            <p class="hint">Mindestens 12 Zeichen. Eine Passphrase aus mehreren Wörtern ist ideal; häufige Passwörter werden abgelehnt.</p>
           </div>
           <div class="field">
             <label for="pw2">Passwort wiederholen</label>
@@ -433,9 +444,9 @@
             <div class="flow-item"><Icon name="sparkle" size={16} /><span>Mistral AI</span></div>
           </div>
           <ul class="facts small">
-            <li><Icon name="check" size={14} /> Nur zusammengefasste Werte der letzten 14 Tage – keine Namen, IDs, GPS-Daten oder Gerätenamen.</li>
-            <li><Icon name="check" size={14} /> Nur Anbieter ohne Training auf deinen Daten; optional Zero-Data-Retention.</li>
-            <li><Icon name="check" size={14} /> Du siehst jederzeit exakt, welche Daten gesendet werden.</li>
+            <li><Icon name="check" size={14} /> Ein begrenzter Auszug: Tageswerte der letzten 14 Tage, letzte Einheiten und Bestwerte – nicht dein Name, keine GPS-Daten.</li>
+            <li><Icon name="check" size={14} /> Nur Anbieter ohne Training auf deinen Daten; Zero Data Retention ist voreingestellt.</li>
+            <li><Icon name="check" size={14} /> Du siehst vorab exakt, welche Daten gesendet würden.</li>
           </ul>
           {#if !aiConnected}
             <div class="field">
@@ -453,14 +464,16 @@
               </div>
             {/if}
             <div class="card stack tight">
-              <Toggle bind:checked={zdr} label="Zero Data Retention erzwingen" hint="Nur Endpunkte, die Anfragen nicht speichern." />
+              <Toggle bind:checked={zdr} onchange={() => (consent = false)} label="Zero Data Retention erzwingen" hint="Nur Endpunkte, die Anfragen nicht speichern." />
               <hr class="divider" />
-              <Toggle bind:checked={onlyMistral} label="Nur Mistral AI als Anbieter" hint="Keine Weiterleitung an Drittanbieter-Hosts." />
+              <Toggle bind:checked={onlyMistral} onchange={() => (consent = false)} label="Nur Mistral AI als Anbieter" hint="Keine Weiterleitung an Drittanbieter-Hosts." />
             </div>
             <label class="consent">
               <input type="checkbox" bind:checked={consent} />
-              <span class="small">Ich willige ausdrücklich ein, dass Gesundheits- und Trainingsdaten (Alter, Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage, letzte Einheiten mit Übungen und Gewichten) sowie meine Chatnachrichten zur Erstellung von Empfehlungen an OpenRouter und Mistral AI übermittelt werden (Art. 9 Abs. 2 lit. a DSGVO). Die Einwilligung kann ich jederzeit in den Einstellungen widerrufen.</span>
+              <span class="small">Ich willige ausdrücklich ein, dass folgende Daten zur Erstellung von Empfehlungen an {recipients(onlyMistral, zdr)} übermittelt werden: {SHARED_DATA} (Art. 9 Abs. 2 lit. a DSGVO). Die Einwilligung kann ich jederzeit in den Einstellungen widerrufen.</span>
             </label>
+            <p class="hint">{NOT_SHARED} Die Einwilligung ist freiwillig; ohne sie funktioniert alles außer dem Coach.</p>
+            <div><SharedData /></div>
           {/if}
         </div>
       {:else if step === "done"}
@@ -507,6 +520,7 @@
             <button class="btn btn-ghost" type="button" onclick={next} disabled={busy}>Später</button>
             <button class="btn btn-primary btn-lg" type="button" disabled={busy || orKey.length < 10} onclick={connectAi}>{#if busy}<Spinner />{/if} Prüfen</button>
           {:else}
+            <button class="btn btn-ghost" type="button" onclick={skipConsent} disabled={busy}>Ohne Einwilligung fortfahren</button>
             <button class="btn btn-primary btn-lg" type="button" disabled={busy || !consent} onclick={saveAi}>{#if busy}<Spinner />{/if} Weiter</button>
           {/if}
         {:else if step === "done"}

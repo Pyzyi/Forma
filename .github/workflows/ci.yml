@@ -72,6 +72,8 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      # Pinned by digest. Dependabot does not track images inside run: steps –
+      # bump tag and digest manually with each gitleaks release.
       - name: gitleaks
         run: docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f git /repo --redact --no-banner --exit-code 1
 
@@ -97,6 +99,18 @@ jobs:
           test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: evil.example' http://127.0.0.1:8080/)" = 400
           ! docker logs forma 2>&1 | grep -q Traceback
           docker rm -f forma
+      - name: Compose smoke test (start, stop, start again)
+        # The init container must stay idempotent: the second "up" runs it on
+        # folders it already handed to the unprivileged app user.
+        run: |
+          docker tag forma:ci forma:latest
+          printf 'services:\n  forma:\n    pull_policy: never\n' > /tmp/no-build.yml
+          for run in 1 2; do
+            sudo mkdir -p /DATA/AppData
+            docker compose -f docker-compose.yml -f /tmp/no-build.yml up -d --wait --wait-timeout 90
+            test "$(docker inspect -f '{{.State.ExitCode}}' forma-forma-init-1)" = 0
+            docker compose down
+          done
       - name: Grype scan
         id: scan
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3

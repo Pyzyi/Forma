@@ -1,13 +1,13 @@
 <script lang="ts">
-  import { SOURCE_LABEL } from "../labels";
+  import { SOURCE_LABEL, labelOf } from "../labels";
 
   let { source }: { source: string | null | undefined } = $props();
   const color = $derived(source === "garmin" ? "var(--c-hrv)" : source === "hevy" ? "var(--c-activity)" : "var(--text-3)");
 </script>
 
 {#if source}
-  <span class="badge" title={`Quelle: ${SOURCE_LABEL[source] ?? source}`}>
-    <span class="dot" style:background={color}></span>{SOURCE_LABEL[source] ?? source}
+  <span class="badge" title={`Quelle: ${labelOf(SOURCE_LABEL, source)}`}>
+    <span class="dot" style:background={color}></span>{labelOf(SOURCE_LABEL, source)}
   </span>
 {/if}
 

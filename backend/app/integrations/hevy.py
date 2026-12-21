@@ -159,7 +159,7 @@ class HevyClient:
             raise IntegrationError(f"Hevy antwortete mit Status {resp.status_code}.")
         try:
             data = json.loads(raw)
-        except ValueError as exc:
+        except (ValueError, RecursionError) as exc:
             raise IntegrationError("Hevy lieferte eine ungültige Antwort.") from exc
         if not isinstance(data, dict):
             raise IntegrationError("Hevy lieferte eine ungültige Antwort.")

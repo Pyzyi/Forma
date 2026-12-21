@@ -4,14 +4,18 @@ from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, status
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, ConfigDict, Field
 
+from ..core import guard
+from ..core.guard import Token
 from ..core.ratelimit import RateLimiter
 from ..integrations.base import IntegrationError
+from ..services.sync import GARMIN_STATE
 from .deps import AuthSession, Ctx
 
 router = APIRouter(prefix="/api", tags=["connections"])
@@ -62,14 +66,29 @@ def connections(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     return {
         "garmin": {
             **_source_state(ctx, "garmin", "garmin_api_key"),
-            "key_expires_at": ctx.integrations.garmin.key_expires_at(),
+            "key_expires_at": ctx.integrations.garmin.key_expires_at(ctx.store.get_secret("garmin_api_key")),
         },
         "hevy": _source_state(ctx, "hevy", "hevy_api_key"),
         "openrouter": {"connected": ctx.store.has_secret("openrouter_api_key"), "model": settings.get("ai_model")},
     }
 
 
-def _detect_garmin_profile(ctx: Ctx, key: str) -> list[str]:
+_CHANGED = "Die Daten wurden zwischenzeitlich gelöscht oder die Verbindung geändert. Bitte erneut verbinden."
+
+
+def _store_key(ctx: Ctx, scope: str, token: Token, store: Callable[[], None]) -> Token:
+    """Persist a freshly validated key – unless the data were erased or the
+    connection changed while the provider was being asked. Returns the token
+    for follow-up writes, taken under the same lock."""
+    with ctx.guard.current((guard.DATA, scope), token) as ok:
+        if not ok:
+            raise HTTPException(status.HTTP_409_CONFLICT, _CHANGED)
+        with ctx.guard.change(scope):
+            store()
+        return ctx.guard.token(guard.DATA, scope)
+
+
+def _detect_garmin_profile(ctx: Ctx, key: str, token: Token) -> list[str]:
     """Pull what Garmin knows right away, so onboarding only asks for the rest."""
     try:
         session = ctx.integrations.garmin.session(key)
@@ -79,7 +98,10 @@ def _detect_garmin_profile(ctx: Ctx, key: str) -> list[str]:
             session.close()
     except IntegrationError:
         return []
-    ctx.profile.apply_synced(profile, "garmin")
+    with ctx.guard.current((guard.DATA, guard.GARMIN), token) as ok:
+        if not ok:
+            return []
+        ctx.profile.apply_synced(profile, "garmin")
     return sorted(profile)
 
 
@@ -87,24 +109,32 @@ def _detect_garmin_profile(ctx: Ctx, key: str) -> list[str]:
 async def connect_garmin(body: GarminKey, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     _limit()
     key = body.api_key.strip()
+    token = ctx.guard.token(guard.DATA, guard.GARMIN)
     try:
         await run_in_threadpool(ctx.integrations.garmin.validate, key)
     except IntegrationError as exc:
         ctx.store.audit("connection.garmin_failed")
         raise _integration_error(exc) from exc
-    ctx.store.set_secret("garmin_api_key", key)
-    ctx.store.update_sync_state("garmin", last_error=None)
+
+    def store() -> None:
+        ctx.store.set_secret("garmin_api_key", key)
+        # Start over: the new key may give access to data the old one was refused.
+        for name in GARMIN_STATE:
+            ctx.store.reset_sync_state(name)
+
+    stored = _store_key(ctx, guard.GARMIN, token, store)
     ctx.store.audit("connection.garmin_connected")
-    detected = await run_in_threadpool(_detect_garmin_profile, ctx, key)
+    detected = await run_in_threadpool(_detect_garmin_profile, ctx, key, stored)
     return {"status": "connected", "detected": detected}
 
 
 @router.delete("/connections/garmin")
 def disconnect_garmin(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
-    ctx.store.delete_secret("garmin_api_key")
-    ctx.integrations.garmin.forget_token()
-    ctx.store.reset_sync_state("garmin")
-    ctx.store.reset_sync_state("garmin_retry")
+    with ctx.guard.change(guard.GARMIN):  # a running sync stops writing
+        ctx.store.delete_secret("garmin_api_key")
+        ctx.integrations.garmin.forget_token()
+        for name in GARMIN_STATE:
+            ctx.store.reset_sync_state(name)
     ctx.store.audit("connection.garmin_disconnected")
     return {"ok": True}
 
@@ -113,6 +143,7 @@ def disconnect_garmin(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
 async def connect_hevy(body: ApiKey, ctx: Ctx, _: AuthSession) -> dict[str, bool]:
     _limit()
     key = body.api_key.strip()
+    token = ctx.guard.token(guard.DATA, guard.HEVY)
 
     def check() -> None:
         with ctx.integrations.hevy(key) as client:
@@ -123,18 +154,23 @@ async def connect_hevy(body: ApiKey, ctx: Ctx, _: AuthSession) -> dict[str, bool
     except IntegrationError as exc:
         ctx.store.audit("connection.hevy_failed")
         raise _integration_error(exc) from exc
-    ctx.store.set_secret("hevy_api_key", key)
-    ctx.store.reset_sync_state("hevy")
-    ctx.store.reset_sync_state("hevy_templates")
+
+    def store() -> None:
+        ctx.store.set_secret("hevy_api_key", key)
+        ctx.store.reset_sync_state("hevy")
+        ctx.store.reset_sync_state("hevy_templates")
+
+    _store_key(ctx, guard.HEVY, token, store)
     ctx.store.audit("connection.hevy_connected")
     return {"ok": True}
 
 
 @router.delete("/connections/hevy")
 def disconnect_hevy(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
-    ctx.store.delete_secret("hevy_api_key")
-    ctx.store.reset_sync_state("hevy")
-    ctx.store.reset_sync_state("hevy_templates")
+    with ctx.guard.change(guard.HEVY):
+        ctx.store.delete_secret("hevy_api_key")
+        ctx.store.reset_sync_state("hevy")
+        ctx.store.reset_sync_state("hevy_templates")
     ctx.store.audit("connection.hevy_disconnected")
     return {"ok": True}
 
@@ -143,6 +179,7 @@ def disconnect_hevy(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
 async def connect_openrouter(body: ApiKey, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     _limit()
     key = body.api_key.strip()
+    token = ctx.guard.token(guard.DATA, guard.OPENROUTER)
 
     def check() -> list[dict[str, Any]]:
         with ctx.integrations.openrouter(key) as client:
@@ -154,19 +191,23 @@ async def connect_openrouter(body: ApiKey, ctx: Ctx, _: AuthSession) -> dict[str
     except IntegrationError as exc:
         ctx.store.audit("connection.openrouter_failed")
         raise _integration_error(exc) from exc
-    ctx.store.set_secret("openrouter_api_key", key)
+
+    def store() -> None:
+        ctx.store.set_secret("openrouter_api_key", key)
+        if models and not ctx.store.get_settings().get("ai_model"):
+            ctx.store.set_settings({"ai_model": models[0]["id"]})
+
+    _store_key(ctx, guard.OPENROUTER, token, store)
     with _models_lock:
         _models_cache.update(at=time.monotonic(), models=models)
-    settings = ctx.store.get_settings()
-    if not settings.get("ai_model") and models:
-        ctx.store.set_settings({"ai_model": models[0]["id"]})
     ctx.store.audit("connection.openrouter_connected")
     return {"ok": True, "models": models}
 
 
 @router.delete("/connections/openrouter")
 def disconnect_openrouter(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
-    ctx.store.delete_secret("openrouter_api_key")
+    with ctx.guard.change(guard.OPENROUTER):
+        ctx.store.delete_secret("openrouter_api_key")
     ctx.store.audit("connection.openrouter_disconnected")
     return {"ok": True}
 

@@ -1,6 +1,6 @@
 # Forma
 
-**Privates Gesundheits- und Trainings-Dashboard zum Selbsthosten**: Garmin-Gesundheitsdaten, Hevy-Krafttraining und ein optionaler KI-Coach auf Basis von Mistral. Läuft als einzelner, gehärteter Container, z. B. auf ZimaOS/CasaOS, und braucht im Betrieb rund 50 MB RAM.
+**Privates Gesundheits- und Trainings-Dashboard zum Selbsthosten**: Garmin-Gesundheitsdaten, Hevy-Krafttraining und ein optionaler KI-Coach auf Basis von Mistral. Läuft als einzelner, gehärteter Container, z. B. auf ZimaOS/CasaOS, und braucht im Leerlauf unter 100 MB RAM.
 
 - **Heute**: Erholungs-Score (HRV, Ruhepuls, Schlaf), Schlafphasen, Body Battery, Trainingsbelastung (ACWR), Schritte, Vitalwerte und ein tägliches Coach-Briefing.
 - **Trends**: 7 Tage bis 1 Jahr für Erholung, HRV, Ruhepuls, Schlaf, Belastung, Gewicht, VO2max und mehr.
@@ -21,17 +21,18 @@ docker compose logs forma | grep Setup-Code
 1. Öffne `http://<server-ip>:8470`.
 2. Gib den **Setup-Code** aus dem Container-Log ein und lege ein Passwort an (mindestens 12 Zeichen). Nur wer Zugriff auf die Logs hat, kann das Konto anlegen.
 3. Das Onboarding führt durch die Verbindungen und das Profil:
-   - **Garmin Connect**: über Garmins offizielle **Personal API**. In Garmin Connect unter *Einstellungen → Personal API* ([direkt](https://connect.garmin.com/app/settings/personalApiToken)) einen API-Schlüssel erstellen (Laufzeit 30 Tage bis 1 Jahr) und einfügen. Forma braucht weder dein Garmin-Passwort noch deine E-Mail. Der Schlüssel wird verschlüsselt gespeichert und lässt sich bei Garmin jederzeit widerrufen; rechtzeitig vor Ablauf weist Forma auf einen neuen Schlüssel hin. Die Personal API ist laut Garmin nur für die private, nicht-kommerzielle Nutzung gedacht.
+   - **Garmin Connect**: über Garmins offizielle **Personal API**. In Garmin Connect unter *Einstellungen → Personal API* ([direkt](https://connect.garmin.com/app/settings/personalApiToken)) einen API-Schlüssel erstellen (Laufzeit 30 Tage bis 1 Jahr) und einfügen. Forma braucht weder dein Garmin-Passwort noch deine E-Mail. Der Schlüssel wird verschlüsselt gespeichert und lässt sich bei Garmin jederzeit widerrufen; notiere dir das Ablaufdatum, denn Forma erkennt es erst etwa einen Tag vorher. Die Personal API ist laut Garmin nur für die private, nicht-kommerzielle Nutzung gedacht.
    - **Hevy**: API-Key aus *Hevy → Settings → Developer* (erfordert Hevy Pro).
    - **OpenRouter** (optional, für den Coach): API-Key von openrouter.ai.
 
-Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel unter `/DATA/AppData/forma/keys`.
+Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel bewusst getrennt davon unter `/DATA/.forma-keys`. So landen Daten und Schlüssel nie zusammen in einem AppData-Backup. Den Schlüssel separat sichern, ohne ihn sind die Daten nicht wiederherstellbar.
 
 ### Wichtig für den Betrieb
 
 | Thema | Empfehlung |
 |---|---|
-| **Schlüssel sichern** | `keys/master.key` **getrennt** von `data/` sichern und aus normalen AppData-Backups ausnehmen (sonst liegt der Schlüssel neben den verschlüsselten Daten). Ohne den Schlüssel sind die Daten nicht wiederherstellbar. Passt der Schlüssel nicht zur Datenbank, verweigert Forma den Start, statt Daten zu überschreiben. |
+| **Schlüssel sichern** | `/DATA/.forma-keys/master.key` **getrennt** von `data/` sichern, z. B. im Passwortmanager. Die Compose-Datei legt den Schlüssel deshalb außerhalb von AppData ab. Wer ihn verschiebt, darf ihn nicht ins selbe Backup wie `data/` legen. Ohne den Schlüssel sind die Daten nicht wiederherstellbar. Passt der Schlüssel nicht zur Datenbank, verweigert Forma den Start, statt Daten zu überschreiben. |
+| **Backup** | Container stoppen, dann den ganzen Ordner `/DATA/AppData/forma/data` kopieren (nicht nur `forma.db`, sondern auch eine vorhandene `forma.db-wal`). Zum Wiederherstellen Ordner und passende `master.key` zurücklegen, dann starten. |
 | **Hostname** | `FORMA_ALLOWED_HOSTS` auf den eigenen Hostnamen setzen (Schutz gegen DNS-Rebinding). Ohne Angabe sind nur IP-Adressen, `localhost` und `.local`/`.lan`/`.home.arpa` erlaubt. |
 | **HTTPS** | Ohne Proxy läuft Forma per HTTP: Passwort und Daten gehen dann unverschlüsselt durchs Heimnetz. Besser einen TLS-Reverse-Proxy vorschalten (z. B. Caddy, Traefik, Nginx Proxy Manager), in `docker-compose.yml` den Port auf `127.0.0.1:8470:8080` beschränken bzw. nur das Proxy-Netz nutzen und `FORMA_TRUSTED_PROXIES` auf die **genaue Adresse des Proxys** (z. B. `172.18.0.5/32`) setzen, nicht auf ein ganzes Netz. Die App nicht ungeschützt ins Internet stellen; von unterwegs besser per VPN (WireGuard, Tailscale) zugreifen. |
 | **Zeitzone** | `TZ` setzen (Standard `Europe/Berlin`), damit Tageswerte dem richtigen Datum zugeordnet werden. |
@@ -57,7 +58,7 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel unter `/DAT
 
 - **Verschlüsselung at rest**: Zugangsdaten *und* Gesundheitsdaten sind feldweise mit AES-256-GCM verschlüsselt (getrennte Schlüssel pro Zweck, gebunden an den Datensatz).
 - **Ein Konto, kein Fremdzugriff**: Argon2id-Passwörter, gehashte Sitzungs-Tokens, CSRF-Schutz, Login-Bremse und Host-Validierung. Dazu eine strikte Content Security Policy ohne Inline-Skripte und keine Drittanbieter-Ressourcen (Schrift und Diagramme sind selbst gehostet).
-- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird mit `zdr`, `data_collection: deny` und `only: ["mistral"]` aufgerufen.
+- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Trainingsbelastung und Bestwerte, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird immer mit `data_collection: deny` aufgerufen; `zdr` und `only: ["mistral"]` sind voreingestellt und nur mit erneuter Einwilligung abschaltbar.
 - **Betroffenenrechte eingebaut**: Datenexport (JSON), Löschung der Gesundheitsdaten oder des gesamten Kontos (inkl. Schlüsselrotation), einstellbare Aufbewahrungsfrist und ein Audit-Log.
 - **Gehärteter Container**: kein Root, schreibgeschütztes Dateisystem, keine Capabilities, Speicher- und CPU-Limits, hash-verifizierte Abhängigkeiten.
 
@@ -100,4 +101,4 @@ frontend/src/
 
 ## Lizenz
 
-[MIT](LICENSE)
+[MIT](LICENSE). Mitgelieferte Fremdkomponenten (Schrift Inter, Svelte-Laufzeit, Python-Pakete) und ihre Lizenzen: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

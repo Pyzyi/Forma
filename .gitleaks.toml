@@ -1,0 +1,8 @@
+# Default rules plus the made-up Garmin key used by the demo mode and tests.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Fake key, never valid at any service"
+regexTarget = "secret"
+regexes = ['''^invalid-garmin-key-000$''']

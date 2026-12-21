@@ -12,7 +12,8 @@ TODAY = date.today()
 
 
 def _ts(d: date, hour: int = 12) -> int:
-    return int(datetime(d.year, d.month, d.day, hour, tzinfo=UTC).timestamp())
+    """Timestamp at ``hour`` local time – the app assigns activities to local days."""
+    return int(datetime(d.year, d.month, d.day, hour).timestamp())
 
 
 def _history(n: int, hrv: int = 60, rhr: int = 50) -> list[dict[str, Any]]:
@@ -185,7 +186,7 @@ def test_vo2max_falls_back_to_profile(store: Store) -> None:
     store.set_profile_field("manual:vo2max", 52.0, "manual", True)
     assert Analytics(store).today()["vo2max"] == 52.0
     store.upsert_daily(TODAY.isoformat(), {"vo2max": 51.0})
-    assert Analytics(store).today()["vo2max"] == 51.0
+    assert Analytics(store).today()["vo2max"] == 52.0  # the manual value wins, as in profile and coach
     assert Analytics(store).trends(7)["vo2max"][-1] == 51.0
 
 
@@ -241,7 +242,8 @@ def test_activities_use_the_local_calendar_day(store: Store, monkeypatch: pytest
     import os
     import time
 
-    monkeypatch.setenv("TZ", "Europe/Berlin")
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "Europe/Berlin"
     time.tzset()
     try:
         from app.core.dates import day_start, local_day
@@ -256,6 +258,9 @@ def test_activities_use_the_local_calendar_day(store: Store, monkeypatch: pytest
         assert a.load_summary(monday)["today"] == 80
         assert a._load_by_day(monday, monday) == {monday.isoformat(): 80}
     finally:
-        monkeypatch.delenv("TZ")
-        os.environ.pop("TZ", None)
+        # Restore the caller's zone exactly – later tests rely on it.
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
         time.tzset()

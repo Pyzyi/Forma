@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import threading
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
@@ -16,7 +17,7 @@ TODAY = date.today()
 
 
 def ts(d: date, hour: int = 17, minute: int = 0) -> int:
-    return int(datetime(d.year, d.month, d.day, hour, minute, tzinfo=UTC).timestamp())
+    return int(datetime(d.year, d.month, d.day, hour, minute).timestamp())
 
 
 class FakeSession:
@@ -28,6 +29,10 @@ class FakeSession:
         self.activity_spans: list[tuple[str, str]] = []
         self.closed = False
         self._activities = activities or []
+        self.failed_calls = 0
+        self.denied: set[str] = set()
+        self.abort_activities = False  # raise like a 429
+        self.fail_activities = 0  # number of upcoming activities() calls that fail softly
 
     def close(self) -> None:
         self.closed = True
@@ -52,6 +57,12 @@ class FakeSession:
 
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]:
         self.activity_spans.append((start, end))
+        if self.abort_activities:
+            raise IntegrationError("rate limited", rate_limited=True)
+        if self.fail_activities:
+            self.fail_activities -= 1
+            self.failed_calls += 1
+            return []
         return self._activities
 
     def weighins(self, start: str, end: str) -> list[tuple[str, str, dict[str, Any]]]:
@@ -242,18 +253,78 @@ def test_unexpected_exception_does_not_kill_run(store: Store, integ: FakeIntegra
 @pytest.mark.usefixtures("small_chunks")
 def test_disconnect_during_sync_stops_fetching(store: Store, integ: FakeIntegrations) -> None:
     store.set_secret("garmin_api_key", "k")
+    sync = engine(store, integ)
 
     class Disconnecting(FakeSession):
         def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]:
-            store.delete_secret("garmin_api_key")  # user clicks "disconnect" mid-sync
+            # The user clicks "disconnect" while the first range is being fetched
+            # (same steps as DELETE /api/connections/garmin).
+            with sync.guard.change("garmin"):
+                store.delete_secret("garmin_api_key")
+                store.reset_sync_state("garmin")
+                store.reset_sync_state("garmin_retry")
             return super().days(start, end)
 
     session = Disconnecting()
     integ.garmin.current = session
-    engine(store, integ).run()
+    sync.run()
     assert not store.has_secret("garmin_api_key")
     assert len(session.ranges) == 1 and session.activity_spans == []
     assert session.closed
+    # Nothing fetched after the disconnect is stored, and the reset state stays reset.
+    assert store.get_daily_range("2000-01-01", "2100-01-01") == {}
+    st = store.get_sync_state("garmin")
+    assert st["cursor"] is None and st["last_success"] is None
+
+
+def test_reconnect_during_hevy_sync_keeps_new_account_clean(store: Store, integ: FakeIntegrations) -> None:
+    store.set_secret("hevy_api_key", "old-key")
+    sync = engine(store, integ)
+    integ.hevy_client.workouts_list = [("w1", int(time.time()) - 3600, {"title": "Old account"})]
+
+    original = integ.hevy_client.body_measurements
+
+    def reconnect_midway() -> list[Any]:
+        with sync.guard.change("hevy"):
+            store.set_secret("hevy_api_key", "new-key")
+            store.reset_sync_state("hevy")
+        return original()
+
+    integ.hevy_client.body_measurements = reconnect_midway  # type: ignore[method-assign]
+    sync.run()
+    assert store.get_activities(0, int(time.time()) + 86400, "hevy") == []
+    assert store.get_sync_state("hevy")["cursor"] is None
+
+
+def test_failed_activity_fetch_is_retried_for_the_whole_span(store: Store, integ: FakeIntegrations) -> None:
+    store.set_secret("garmin_api_key", "k")
+    session = integ.garmin.current
+    session.fail_activities = 1
+    sync = engine(store, integ)
+    sync.run()
+    first_span = session.activity_spans[-1]
+    assert store.get_sync_state("garmin_span")["cursor"] == first_span[0]
+    sync.run()
+    # The second run asks again from the start of the failed span, not just the recent days.
+    assert session.activity_spans[-1][0] == first_span[0]
+    assert store.get_sync_state("garmin_span")["cursor"] is None
+    sync.run()
+    assert session.activity_spans[-1][0] > first_span[0]
+
+
+def test_retry_list_survives_a_rate_limit_in_the_next_range(store: Store, integ: FakeIntegrations, small_chunks: None) -> None:
+    store.set_secret("garmin_api_key", "k")
+    today = date.today()
+    partial = (today - timedelta(days=4)).isoformat()
+    session = integ.garmin.current
+    session.partial_on = {partial}
+    session.fail_on = {(today - timedelta(days=7)).isoformat()}
+    engine(store, integ).run()
+    assert partial in (store.get_sync_state("garmin_retry")["cursor"] or "")
+    session.partial_on, session.fail_on = set(), set()
+    session.fetched.clear()
+    engine(store, integ).run()
+    assert partial in session.fetched
 
 
 def test_concurrent_run_is_rejected(store: Store, integ: FakeIntegrations) -> None:
@@ -454,3 +525,48 @@ def test_short_hevy_log_is_not_linked_to_a_separate_hiit() -> None:
     assert link_sessions(garmin, hevy) == {}
     # Same session with a few minutes of clock skew still links.
     assert link_sessions([("g", t + 5 * 60, t + 65 * 60, "strength_training")], [("h", t, t + 60 * 60)]) == {"h": "g"}
+
+
+def test_aborted_activity_fetch_is_retried_for_the_whole_span(store: Store, integ: FakeIntegrations) -> None:
+    store.set_secret("garmin_api_key", "k")
+    session = integ.garmin.current
+    session.abort_activities = True
+    sync = engine(store, integ)
+    sync.run()
+    first_span = session.activity_spans[-1]
+    assert store.get_sync_state("garmin")["last_error"]
+    session.abort_activities = False
+    sync.run()
+    assert session.activity_spans[-1][0] == first_span[0]
+    assert store.get_sync_state("garmin_span")["cursor"] is None
+
+
+def test_refused_data_set_is_shown_but_sync_succeeds(store: Store, integ: FakeIntegrations) -> None:
+    store.set_secret("garmin_api_key", "k")
+    integ.garmin.current.denied = {"HRV"}
+    sync = engine(store, integ)
+    sync.run()
+    state = store.get_sync_state("garmin")
+    assert state["last_success"] and "HRV" in state["last_error"]
+    integ.garmin.current.denied = set()
+    sync.run()
+    assert store.get_sync_state("garmin")["last_error"] is None
+
+
+def test_blanket_refusal_does_not_mark_days_as_fetched(store: Store, integ: FakeIntegrations, monkeypatch: pytest.MonkeyPatch) -> None:
+    store.set_secret("garmin_api_key", "k")
+    session = integ.garmin.current
+    real = session.days
+    monkeypatch.setattr(session, "days", lambda start, end: ({}, True))
+    session.denied = {"Tageswerte", "Schlaf", "HRV", "VO2max"}
+    session._activities = [("garmin:1", int(time.time()) - 3600, {"type": "running"})]
+    sync = engine(store, integ)
+    sync.run()
+    state = store.get_sync_state("garmin")
+    assert state["cursor"] is None and state["last_success"] is None and "verweigert" in state["last_error"]
+    assert len(store.get_activities(0, int(time.time()) + 86400)) == 1  # what is available still arrives
+    # Garmin answers normally again: the whole history arrives.
+    monkeypatch.setattr(session, "days", real)
+    session.denied = set()
+    sync.run()
+    assert len(store.get_daily_range("1900-01-01", "2999-01-01")) == sync.backfill_days

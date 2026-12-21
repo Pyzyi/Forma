@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { ApiError, get, post } from "../../api";
+  import { ApiError, del, get, post } from "../../api";
   import { app } from "../../app.svelte";
   import { relative } from "../../format";
   import Icon from "../Icon.svelte";
@@ -51,12 +51,18 @@
     }
   }
 
-  function device(hint: string | null): string {
-    if (!hint) return "Unbekanntes Gerät";
-    const os = /iPhone|iPad/.test(hint) ? "iOS" : /Android/.test(hint) ? "Android" : /Mac OS/.test(hint) ? "macOS" : /Windows/.test(hint) ? "Windows" : /Linux/.test(hint) ? "Linux" : "";
-    const browser = /Edg\//.test(hint) ? "Edge" : /Firefox\//.test(hint) ? "Firefox" : /Chrome\//.test(hint) ? "Chrome" : /Safari\//.test(hint) ? "Safari" : "Browser";
-    return os ? `${browser} auf ${os}` : browser;
+  async function revoke(id: string) {
+    try {
+      await del(`/api/auth/sessions/${encodeURIComponent(id)}`);
+      app.toast("Sitzung abgemeldet", "success");
+    } catch (e) {
+      app.toast(e instanceof ApiError ? e.message : "Fehlgeschlagen.", "error");
+    }
+    await loadSessions();
   }
+
+  // The server stores a short hint such as "Firefox · Linux".
+  const device = (hint: string | null) => (hint ? hint.replace(" · ", " auf ") : "Unbekanntes Gerät");
 </script>
 
 <section class="card">
@@ -100,6 +106,7 @@
           <p class="small strong">{device(s.client)} {#if s.current}<span class="pill cur">Dieses Gerät</span>{/if}</p>
           <p class="tiny faint">Angemeldet {relative(s.created_at)} · zuletzt aktiv {relative(s.last_seen)}</p>
         </div>
+        {#if !s.current}<button class="btn btn-sm" onclick={() => revoke(s.id)} aria-label={`${device(s.client)} abmelden`}>Abmelden</button>{/if}
       </div>
     {/each}
   {/if}

@@ -15,9 +15,9 @@ Unterstützt wird jeweils nur der aktuelle Stand von `main` bzw. das neueste Rel
 | Bereich | Umsetzung |
 |---|---|
 | Daten at rest | AES-256-GCM pro Feld bzw. Datensatz. Zufälliger 96-Bit-Nonce; Associated Data bindet den Chiffretext an Tabelle und Schlüssel (z. B. `daily:2026-01-31`), Vertauschen von Datensätzen wird erkannt. |
-| Schlüsselableitung | Ein 256-Bit-Master-Schlüssel, daraus per HKDF-SHA256 getrennte Schlüssel für Zugangsdaten (`secrets`) und Gesundheitsdaten (`health-data`). |
-| Schlüsselablage | Datei mit Rechten `0600` in eigenem Volume (`/keys`), atomar geschrieben, alternativ `FORMA_MASTER_KEY`. Ein Prüfwert in der Datenbank verhindert den Start mit falschem Schlüssel. |
-| Löschen | SQLite `secure_delete`, `VACUUM` und WAL-Checkpoint nach Löschungen; bei Konto-Löschung wird der Master-Schlüssel rotiert (Crypto-Shredding verbliebener Reste und alter Backups). Ausnahme: Kommt der Schlüssel aus `FORMA_MASTER_KEY`, muss er manuell ersetzt werden. |
+| Schlüsselableitung | Ein 256-Bit-Master-Schlüssel, daraus per HKDF-SHA256 getrennte Schlüssel für Zugangsdaten (`secrets`), Gesundheitsdaten (`health-data`) und abgeleitete Datensatz-Kennungen (`row-ids`). Inhalte werden auf Vielfache von 256 Byte aufgefüllt, damit die Länge kurze Werte nicht verrät. |
+| Schlüsselablage | Datei mit Rechten `0600` in eigenem Volume (`/keys`), atomar geschrieben, alternativ `FORMA_MASTER_KEY`. Ein Prüfwert in der Datenbank verhindert den Start mit falschem oder fehlendem Schlüssel. |
+| Löschen | SQLite `secure_delete` und WAL-Checkpoint nach jeder Löschung (Schlüssel, Chat, Aufbewahrungsfrist), zusätzlich `VACUUM` bei „Gesundheitsdaten löschen“ und „Alles löschen“. Bei „Alles löschen“ wird der Master-Schlüssel ersetzt; alte Backups werden dadurch unlesbar, **sofern keine Kopie des alten Schlüssels** (z. B. im Passwortmanager) mehr existiert. Kommt der Schlüssel aus `FORMA_MASTER_KEY` oder einer schreibgeschützten Datei, muss er manuell ersetzt werden; die App weist darauf hin. |
 | Passwörter | Argon2id (argon2-cffi, Standardparameter nach RFC 9106), parallele Hash-Berechnungen begrenzt (Schutz vor Speicher-DoS). |
 | Transport | Ausgehend nur HTTPS mit Zertifikatsprüfung; eingehend TLS über Reverse-Proxy; HSTS mit `FORMA_COOKIE_SECURE=true`. |
 
@@ -25,9 +25,10 @@ Unterstützt wird jeweils nur der aktuelle Stand von `main` bzw. das neueste Rel
 
 - **Ein Konto.** Die Ersteinrichtung braucht einen einmaligen Setup-Code aus dem Container-Log. Wer nur das Netz, aber nicht den Host erreicht, kann kein Konto anlegen.
 - **Sitzungs-Cookies**: zufällige 256-Bit-Tokens, in der DB nur als SHA-256-Hash gespeichert. `HttpOnly`, `SameSite=Strict`, bei HTTPS `Secure` mit `__Host-`-Präfix. Sitzungen enden nach Inaktivität und nach einer absoluten Dauer und lassen sich einzeln widerrufen.
+- **Passwörter**: mindestens 12 Zeichen; häufige Passwörter (Liste mit rund 8.500 Einträgen), Tastaturfolgen und einfache Abwandlungen werden abgelehnt.
 - **CSRF**: Synchronizer-Token in einem Header, für *alle* API-Aufrufe, also auch GET.
-- **Login-Bremse**: 5 freie Versuche pro Client (IPv6 pro /64), danach exponentiell bis 15 min. Bei mehr als 30 Fehlversuchen pro Minute insgesamt müssen alle Clients warten, außer Geräten, die sich schon einmal erfolgreich angemeldet haben. So helfen auch gefälschte oder wechselnde Adressen nicht, und der Besitzer wird nicht ausgesperrt. Gilt für Setup, Login, Passwortwechsel und Bestätigungen.
-- **Re-Authentifizierung** vor Export und Löschung; Session-Fixation wird beim Login verhindert, Passwortwechsel beendet andere Sitzungen.
+- **Login-Bremse**: 5 freie Versuche pro Client (IPv6 pro /64), danach exponentiell bis 15 min. Ab 30 Fehlversuchen pro Minute oder 300 pro Tag insgesamt müssen alle unbekannten Clients warten, sodass gefälschte oder wechselnde Adressen nicht helfen. Browser, die sich schon einmal angemeldet haben, erkennt Forma an einem zufälligen Geräte-Cookie (serverseitig nur als Hash gespeichert, auch nach einem Neustart gültig; es ersetzt kein Passwort). Sie haben einen eigenen Zähler und sind von der Gesamtgrenze ausgenommen; Fremde können sie also nicht aussperren, auch nicht hinter derselben Adresse. Einschränkung: Wer sich während eines laufenden Angriffs von einem neuen Gerät oder nach dem Löschen der Cookies anmeldet, muss ebenfalls warten; das Tageslimit endet spätestens nach 24 Stunden oder mit einem Neustart. Gilt für Setup, Login, Passwortwechsel und Bestätigungen.
+- **Re-Authentifizierung** vor Export und Löschung; Session-Fixation wird beim Login verhindert, Passwortwechsel beendet andere Sitzungen und entzieht anderen Geräten das Vertrauen.
 
 ### Web-Sicherheit
 
@@ -43,7 +44,7 @@ Unterstützt wird jeweils nur der aktuelle Stand von `main` bzw. das neueste Rel
 |---|---|---|
 | Garmin Connect (offizielle Personal API) | API-Schlüssel (nur für den Token-Tausch), danach ein kurzlebiges Zugriffstoken; nur lesende Abrufe | Schlüssel verschlüsselt gespeichert, Zugriffstoken nur im Arbeitsspeicher (max. 24 h); kein Garmin-Passwort nötig |
 | Hevy | API-Key | verschlüsselt gespeichert, nur lesende Endpunkte |
-| OpenRouter → Mistral | Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten (Übungsnamen, Gewichte, Wiederholungen), Bestwerte, die letzten 20 Chatnachrichten; Einschränkungen nur mit gesonderter Freigabe | nur nach Einwilligung; `zdr: true`, `data_collection: deny`, `only: ["mistral"]`, `allow_fallbacks: false`; Inhalt vorab einsehbar („Geteilte Daten“) |
+| OpenRouter → Mistral | Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten (Übungsnamen, Gewichte, Wiederholungen), Trainingsbelastung (4 Wochen), Kraft-Bestwerte (8 Wochen), die letzten 20 Chatnachrichten; Einschränkungen nur mit gesonderter Freigabe | nur nach Einwilligung; immer `data_collection: deny`; voreingestellt und abschaltbar (nur mit erneuter Einwilligung): `zdr: true` und `only: ["mistral"]` ohne Fallback; Inhalt vorab einsehbar („Geteilte Daten“) |
 
 Es gibt keine Telemetrie, keine Analytics, keine CDNs und keine Schriftarten von Drittanbietern.
 
@@ -52,11 +53,14 @@ Es gibt keine Telemetrie, keine Analytics, keine CDNs und keine Schriftarten von
 - Python-Abhängigkeiten **hash-gepinnt** (`requirements.lock`, `pip --require-hashes --only-binary`), npm über `package-lock.json` mit `--ignore-scripts`.
 - Basis-Images per Digest gepinnt; Dependabot für pip, npm, Docker und Actions. GitHub Actions sind auf Commit-SHAs gepinnt.
 - Laufzeit-Image ohne Compiler, ohne pip, ohne Node; Benutzer `10001`, schreibgeschütztes Root-Dateisystem, `cap_drop: ALL`, `no-new-privileges`, Speicher-, CPU- und PID-Limits.
-- CI: Ruff (inkl. Bandit-Regeln), mypy strict, über 550 Tests, Bandit, pip-audit, npm audit, svelte-check, gitleaks, CodeQL, Grype-Imagescan.
+- CI: Ruff (inkl. Bandit-Regeln), mypy strict, automatisierte Tests, Bandit, pip-audit, npm audit, svelte-check, gitleaks, CodeQL, Grype-Imagescan.
 
 ## Bekannte Grenzen
 
 - Wer Root-Zugriff auf den Host hat, kann Datenbank *und* Schlüssel lesen. Die Verschlüsselung schützt vor allem Backups, abgezogene Datenträger und Fehlkonfigurationen. Für höhere Anforderungen den Schlüssel über `FORMA_MASTER_KEY` aus einem Secret-Store einspielen und Host-Verschlüsselung nutzen.
+- Der eingebaute Webserver trennt Verbindungen, die ihre Anfrage-Header nicht binnen 10 Sekunden senden, und nimmt höchstens 64 gleichzeitig an. Ein Gerät im selben Netz kann die App durch ständig neue Verbindungen trotzdem zeitweise unerreichbar machen (503); Daten sind dabei nicht gefährdet. Wer die App über das Heimnetz hinaus erreichbar macht, braucht einen Reverse-Proxy davor.
+- Es gab **kein externes Audit** und keinen externen Penetrationstest, nur interne Prüfungen.
+- Übungsnamen aus Hevy können von anderen stammen (kopierte Routinen) und gehen an das KI-Modell. Ein präparierter Name könnte die Antworten des Coachs beeinflussen. Das Modell kann nichts auslösen: keine Werkzeuge, keine Links, Ausgabe nur als Text.
 - Die Garmin Personal API ist laut Garmin für die private, nicht-kommerzielle Nutzung gedacht; API-Schlüssel laufen nach der gewählten Laufzeit (30 Tage bis 1 Jahr) ab und müssen dann neu erstellt werden. Training Readiness und Trainingsstatus bietet diese API nicht an; Geburtsdatum, Geschlecht und Größe kommen aus dem Onboarding.
-- Damit Abfragen, Sortierung und Deduplizierung funktionieren, liegen einige **Metadaten unverschlüsselt** vor: Datum der Tageswerte, Startzeit und Quell-ID jeder Aktivität sowie deren Verknüpfung, die Namen der gesetzten Profilfelder (nicht deren Werte), Anzahl und Zeitpunkte der Coach-Nachrichten, die Einstellungen (z. B. Einwilligung, gewähltes Modell), das Audit-Log und der Browser-Hinweis der Sitzungen. Alle Inhalte (Messwerte, Trainings, Profilwerte, Chat, Zugangsdaten) sind verschlüsselt.
+- Damit Abfragen, Sortierung und Deduplizierung funktionieren, liegen einige **Metadaten unverschlüsselt** vor: Datum der Tageswerte; Startzeit, Quell-ID und Verknüpfung jeder Aktivität; Datum und Quelle von Körpermessungen; IDs der Hevy-Übungen; Namen, Quelle und Änderungszeit der gesetzten Profilfelder (nicht deren Werte); Anzahl, Rolle und Zeitpunkte der Coach-Nachrichten sowie Datum und Modell der Briefings; welche Dienste verbunden sind; der Abgleichstatus samt letzter Fehlermeldung; die Einstellungen (z. B. Einwilligung, gewähltes Modell); das Audit-Log; Browser-Hinweis, Zeitpunkte und CSRF-Token der Sitzungen; Zeitpunkte bekannter Geräte. Auch die ungefähre Größe eines Datensatzes ist erkennbar. Alle Inhalte (Messwerte, Trainings, Profilwerte, Chat, Zugangsdaten) sind verschlüsselt.
 - Für Daten, die an OpenRouter/Mistral gehen, gelten zusätzlich deren Bedingungen. Ohne Einwilligung und Schlüssel findet keine Übertragung statt.

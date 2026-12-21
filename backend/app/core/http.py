@@ -111,7 +111,7 @@ class HostValidationMiddleware:
                     break
             hostname = host.rsplit(":", 1)[0] if not host.startswith("[") else host.split("]")[0] + "]"
             if not self._ok(hostname):
-                await send({"type": "http.response.start", "status": 400, "headers": [(b"content-type", b"text/plain")]})
+                await send({"type": "http.response.start", "status": 400, "headers": [(b"content-type", b"text/plain"), *BASE_HEADERS]})
                 await send({"type": "http.response.body", "body": b"Invalid host. Set FORMA_ALLOWED_HOSTS to your hostname."})
                 return
         await self.app(scope, receive, send)
@@ -128,7 +128,8 @@ def client_ip(request: Request, trusted: tuple[ipaddress.IPv4Network | ipaddress
         return peer
     if not any(peer_ip in net for net in trusted):
         return peer
-    forwarded = request.headers.get("x-forwarded-for", "")
+    # A proxy may add its own header line below one the client sent: read all of them.
+    forwarded = ",".join(request.headers.getlist("x-forwarded-for"))
     # Walk from the right, skipping our own proxies; the first untrusted hop is the client.
     for hop in reversed([h.strip() for h in forwarded.split(",") if h.strip()]):
         try:
@@ -150,5 +151,6 @@ def is_https(request: Request, trusted: tuple[ipaddress.IPv4Network | ipaddress.
     except ValueError:
         return False
     if any(peer_ip in net for net in trusted):
-        return request.headers.get("x-forwarded-proto", "").lower() == "https"
+        # The last value is the one our own proxy added.
+        return ",".join(request.headers.getlist("x-forwarded-proto")).split(",")[-1].strip().lower() == "https"
     return False

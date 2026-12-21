@@ -1,7 +1,7 @@
 <script lang="ts">
   import { get } from "../api";
   import { duration, km, n, pace, tsDate, tsTime } from "../format";
-  import { MUSCLES } from "../labels";
+  import { MUSCLES, labelOf } from "../labels";
   import type { SessionDetail } from "../types";
   import Modal from "./Modal.svelte";
   import SourceBadge from "./SourceBadge.svelte";
@@ -59,7 +59,7 @@
           <div class="ex">
             <div class="ex-head">
               <span class="ex-title">{ex.title}</span>
-              {#if ex.muscle}<span class="pill">{MUSCLES[ex.muscle] ?? ex.muscle}</span>{/if}
+              {#if ex.muscle}<span class="pill">{labelOf(MUSCLES, ex.muscle)}</span>{/if}
               <span class="grow"></span>
               {#if ex.best_e1rm}<span class="small muted num">e1RM {n(ex.best_e1rm, 1)} kg</span>{/if}
             </div>

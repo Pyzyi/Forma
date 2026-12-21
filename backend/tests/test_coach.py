@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,7 +20,7 @@ BIRTH = (TODAY - timedelta(days=365 * 34 + 20)).isoformat()
 
 
 def _ts(d: date) -> int:
-    return int(datetime(d.year, d.month, d.day, 12, tzinfo=UTC).timestamp())
+    return int(datetime(d.year, d.month, d.day, 12).timestamp())
 
 
 @pytest.fixture

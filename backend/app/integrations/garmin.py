@@ -21,6 +21,7 @@ import logging
 import re
 import threading
 import time
+import zlib
 from collections.abc import Callable
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Protocol
@@ -52,6 +53,7 @@ ACTIVITY_PAGE_SIZE = 99  # documented default page size
 MAX_ACTIVITY_PAGES = 200
 CALL_DELAY_S = 0.2  # be polite to Garmin; avoids 429 during backfill
 
+HRV_STATUSES = {"poor", "low", "unbalanced", "balanced"}
 STRENGTH_TYPES = {"strength_training", "indoor_strength", "hiit", "fitness_equipment"}
 
 
@@ -146,12 +148,13 @@ def normalize_hrv(d: Any) -> dict[str, Any]:
     s = as_dict(d)
     if isinstance(s.get("hrvSummary"), dict):
         s = s["hrvSummary"]
-    status = text(s.get("status"), 20)
+    status = (text(s.get("status"), 20) or "").lower()
     return prune(
         {
             "last_night": integer(s.get("lastNightAvg"), 5, 300),
             "weekly_avg": integer(s.get("weeklyAvg"), 5, 300),
-            "status": status.lower() if status else None,
+            # NONE (baseline still building) and INVALID are no status.
+            "status": status if status in HRV_STATUSES else None,
             "baseline_low": integer(dig(s, "baseline", "balancedLow"), 5, 300),
             "baseline_high": integer(dig(s, "baseline", "balancedUpper"), 5, 300),
         }
@@ -159,13 +162,14 @@ def normalize_hrv(d: Any) -> dict[str, Any]:
 
 
 def normalize_vo2max(item: Any) -> tuple[str, float] | None:
-    """One ``MaxMetDTO`` → (day, generic VO2max)."""
-    generic = as_dict(dig(item, "generic"))
-    day = day_str(generic.get("calendarDate"))
-    value = num(generic.get("vo2MaxPreciseValue"), 10, 100) or num(generic.get("vo2MaxValue"), 10, 100)
-    if not day or value is None:
-        return None
-    return day, round(value, 1)
+    """One ``MaxMetDTO`` → (day, VO2max): running/walking first, cycling otherwise."""
+    for sport in ("generic", "cycling"):
+        entry = as_dict(dig(item, sport))
+        day = day_str(entry.get("calendarDate"))
+        value = num(entry.get("vo2MaxPreciseValue"), 10, 100) or num(entry.get("vo2MaxValue"), 10, 100)
+        if day and value is not None:
+            return day, round(value, 1)
+    return None
 
 
 def normalize_hr_zones(zones: Any) -> dict[str, Any]:
@@ -221,11 +225,14 @@ def normalize_activity(a: Any) -> tuple[str, int, dict[str, Any]] | None:
     return f"garmin:{activity_id}", start_ts, payload
 
 
-def normalize_weighins(items: Any) -> list[tuple[str, str, dict[str, Any]]]:
-    """``DateWeightDTO`` entries (also accepts the legacy ``dateWeightList`` wrapper)."""
+def normalize_weighins(items: Any) -> list[tuple[str | None, str, dict[str, Any]]]:
+    """``DateWeightDTO`` entries (also accepts the legacy ``dateWeightList`` wrapper).
+
+    The id is None if Garmin gave the measurement none; the store derives one.
+    """
     if isinstance(items, dict):
         items = items.get("dateWeightList")
-    out = []
+    out: list[tuple[str | None, str, dict[str, Any]]] = []
     for item in as_list(items):
         if not isinstance(item, dict):
             continue
@@ -233,32 +240,82 @@ def normalize_weighins(items: Any) -> list[tuple[str, str, dict[str, Any]]]:
         weight = _kg(item.get("weight"))
         if not day or weight is None:
             continue
-        sample = integer(item.get("samplePk") or item.get("timestampGMT") or item.get("date"), 0, 10**15) or 0
-        out.append(
-            (
-                f"garmin:{day}:{sample}",
-                day,
-                prune(
-                    {
-                        "weight_kg": weight,
-                        "fat_percent": num(item.get("bodyFat"), 2, 70),
-                        "bmi": num(item.get("bmi"), 10, 80),
-                    }
-                ),
-            )
+        payload = prune(
+            {
+                "weight_kg": weight,
+                "fat_percent": num(item.get("bodyFat"), 2, 70),
+                "bmi": num(item.get("bmi"), 10, 80),
+            }
         )
+        sample = integer(item.get("samplePk") or item.get("timestampGMT"), 0, 10**15)
+        out.append((f"garmin:{day}:{sample}" if sample is not None else None, day, payload))
     return out
 
 
-def _jwt_expiry(token: str) -> float | None:
-    """The ``exp`` claim of a JWT. The signature is not ours to verify – the
-    value only decides when to ask Garmin for a fresh token."""
+def _fingerprint(api_key: str) -> str:
+    return hashlib.sha256(api_key.encode()).hexdigest()
+
+
+def _jwt_lifetime(token: str) -> tuple[float | None, float | None]:
+    """``exp`` and ``iat`` of a JWT. The signature is not ours to verify – the
+    values only decide when to ask Garmin for a fresh token."""
     try:
         part = token.split(".")[1]
         claims = json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
-    except (IndexError, ValueError, TypeError):
-        return None
-    return num(claims.get("exp") if isinstance(claims, dict) else None, 0, 4_102_444_800)
+    except (IndexError, ValueError, TypeError, RecursionError):
+        return None, None
+    if not isinstance(claims, dict):
+        return None, None
+    return num(claims.get("exp"), 0, 4_102_444_800), num(claims.get("iat"), 0, 4_102_444_800)
+
+
+def _read_capped(resp: httpx.Response, limit: int) -> bytes:
+    """The decoded body, aborted as soon as it exceeds ``limit`` bytes.
+
+    Decompression is done here in bounded steps, so a small gzip bomb cannot
+    expand to hundreds of megabytes before the size check sees it.
+    """
+    if resp.is_stream_consumed:  # already read into memory (in-process test transports)
+        if len(resp.content) > limit:
+            raise _SoftError("response too large")
+        return resp.content
+    encoding = resp.headers.get("content-encoding", "identity").strip().lower()
+    if encoding in ("gzip", "x-gzip", "deflate"):
+        inflater = zlib.decompressobj(zlib.MAX_WBITS | 32)  # auto-detects gzip/zlib headers
+    elif encoding in ("", "identity"):
+        inflater = None
+    else:
+        raise _SoftError("unsupported encoding")
+    out = bytearray()
+    try:
+        for raw in resp.iter_raw(64 * 1024):
+            if inflater is None:
+                out += raw
+            else:
+                pending = raw
+                while pending:
+                    out += inflater.decompress(pending, limit + 1 - len(out))
+                    pending = inflater.unconsumed_tail
+                    if len(out) > limit:
+                        break
+            if len(out) > limit:
+                raise _SoftError("response too large")
+            if inflater is not None and inflater.eof:  # complete; anything after it is junk – do not read on
+                break
+        if inflater is not None:
+            out += inflater.flush()
+    except zlib.error as exc:
+        raise _SoftError("invalid compression") from exc
+    if len(out) > limit:
+        raise _SoftError("response too large")
+    return bytes(out)
+
+
+def _decode_json(raw: bytes) -> Any:
+    try:
+        return json.loads(raw)
+    except (ValueError, RecursionError) as exc:  # deeply nested JSON raises RecursionError
+        raise _SoftError("invalid json") from exc
 
 
 # ---------------------------------------------------------------------------
@@ -267,15 +324,34 @@ def _jwt_expiry(token: str) -> float | None:
 
 
 class GarminSession(Protocol):
+    failed_calls: int  # calls that failed softly; their data is retried later
+    denied: set[str]  # data sets Garmin refused for this key (shown to the user)
+
     def profile(self) -> dict[str, Any]: ...
     def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]: ...
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]: ...
-    def weighins(self, start: str, end: str) -> list[tuple[str, str, dict[str, Any]]]: ...
+    def weighins(self, start: str, end: str) -> list[tuple[str | None, str, dict[str, Any]]]: ...
     def close(self) -> None: ...
 
 
 class _SoftError(Exception):
     """A single call failed; the sync continues and retries that span later."""
+
+
+class _DeniedError(Exception):
+    """Garmin refuses one data set for this key (400/403); reported, not retried."""
+
+
+DAILY_LABELS = {"Tageswerte", "Schlaf", "HRV", "VO2max"}
+SERVICE_LABELS = {
+    "usersummary-service": "Tageswerte",
+    "sleep-service": "Schlaf",
+    "hrv-service": "HRV",
+    "metrics-service": "VO2max",
+    "activitylist-service": "Aktivitäten",
+    "weight-service": "Gewicht",
+    "biometric-service": "Herzfrequenz-Zonen",
+}
 
 
 def _iso(day: str) -> str:
@@ -297,8 +373,10 @@ class _LiveSession:
     def __init__(self, connector: GarminConnector, api_key: str) -> None:
         self._connector = connector
         self._api_key = api_key
+        self._generation = connector.generation
         self._http = connector.http_client()
         self.failed_calls = 0
+        self.denied: set[str] = set()
 
     def close(self) -> None:
         self._http.close()
@@ -309,40 +387,41 @@ class _LiveSession:
             with self._http.stream(
                 "GET", path, params=params, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"}
             ) as resp:
-                raw = bytearray()
-                for chunk in resp.iter_bytes():
-                    raw += chunk
-                    if len(raw) > MAX_RESPONSE_BYTES:
-                        raise _SoftError("response too large")
-                return resp.status_code, bytes(raw)
+                return resp.status_code, _read_capped(resp, MAX_RESPONSE_BYTES)
         except httpx.TimeoutException as exc:
             raise _SoftError("timeout") from exc
         except httpx.HTTPError as exc:
             raise IntegrationError("Garmin Connect ist momentan nicht erreichbar.") from exc
 
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
-        status, raw = self._request(path, params, self._connector.token(self._api_key))
+        status, raw = self._request(path, params, self._connector.token(self._api_key, generation=self._generation))
         if status == 401:  # token revoked or expired early – re-issue once
-            status, raw = self._request(path, params, self._connector.token(self._api_key, force=True))
+            status, raw = self._request(path, params, self._connector.token(self._api_key, force=True, generation=self._generation))
             if status == 401:
                 raise IntegrationError(GarminConnector.AUTH_MESSAGE, auth=True)
         if status == 429:
             raise IntegrationError("Garmin begrenzt gerade die Anfragen. Später erneut versuchen.", rate_limited=True)
         if status in (204, 404) or (status == 200 and not raw):
             return None
+        if status in (400, 403):
+            # Not a passing glitch: the data set is not available for this key.
+            # Reported to the user instead of being retried on every run.
+            raise _DeniedError(f"status {status}")
         if status != 200:
             raise _SoftError(f"status {status}")
-        try:
-            return json.loads(raw)
-        except ValueError as exc:
-            raise _SoftError("invalid json") from exc
+        return _decode_json(raw)
 
     def _call(self, path: str, params: dict[str, Any] | None = None) -> Any:
         time.sleep(CALL_DELAY_S)
+        service = path.split("/", 2)[1] if path.count("/") >= 2 else "?"
         try:
             return self._get(path, params)
+        except _DeniedError as exc:
+            log.info("Garmin call %s denied: %s", service, exc)
+            self.denied.add(SERVICE_LABELS.get(service, service))
+            return None
         except _SoftError as exc:
-            log.info("Garmin call %s failed: %s", path.split("/", 2)[1] if "/" in path else "?", exc)
+            log.info("Garmin call %s failed: %s", service, exc)
             self.failed_calls += 1
             return None
 
@@ -354,6 +433,12 @@ class _LiveSession:
         vo2 = [v for v in (normalize_vo2max(i) for i in as_list(self._call(f"/metrics-service/metrics/maxmet/daily/{start}/{end}"))) if v]
         if vo2:
             out["vo2max"] = max(vo2)[1]  # most recent day
+        weights = normalize_weighins(self._call(f"/weight-service/weight/all/{end - timedelta(days=90)}/{end}"))
+        if weights:
+            latest = sorted(weights, key=lambda w: w[1])[-1][2]
+            out["weight_kg"] = latest["weight_kg"]
+            if "fat_percent" in latest:
+                out["body_fat_percent"] = latest["fat_percent"]
         return out
 
     def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]:
@@ -405,12 +490,14 @@ class _LiveSession:
                 )
             )
             out.extend(n for a in items if (n := normalize_activity(a)))
-            if len(items) < ACTIVITY_PAGE_SIZE:
+            # Stop only at an empty (or failed) page: should Garmin cap the page
+            # size below ours, a short page would otherwise end the listing early.
+            if not items:
                 break
         return out
 
-    def weighins(self, start: str, end: str) -> list[tuple[str, str, dict[str, Any]]]:
-        out: list[tuple[str, str, dict[str, Any]]] = []
+    def weighins(self, start: str, end: str) -> list[tuple[str | None, str, dict[str, Any]]]:
+        out: list[tuple[str | None, str, dict[str, Any]]] = []
         for s, e in _date_chunks(_iso(start), _iso(end), WEIGHT_CHUNK_DAYS):
             out.extend(normalize_weighins(self._call(f"/weight-service/weight/all/{s}/{e}")))
         return out
@@ -436,8 +523,11 @@ class GarminConnector:
         self._transport = transport
         self._clock = clock
         self._lock = threading.Lock()
-        # (fingerprint of the key, token, expiry, issued, expiry known) – memory only.
-        self._cached: tuple[str, str, float, float, bool] | None = None
+        self._exchange_lock = threading.Lock()
+        self.generation = 0  # raised by every ``forget_token``
+        # fingerprint of the key → (token, expiry, issued, expiry known) – memory only.
+        # Two slots: a sync still running with a replaced key must not evict the new one.
+        self._cached: dict[str, tuple[str, float, float, bool]] = {}
 
     def http_client(self) -> httpx.Client:
         return httpx.Client(
@@ -452,63 +542,85 @@ class GarminConnector:
         if not API_KEY_RE.fullmatch(api_key):
             raise IntegrationError("Der Garmin-API-Schlüssel hat ein ungültiges Format.", auth=True)
 
-    def token(self, api_key: str, *, force: bool = False) -> str:
-        """A bearer token for ``api_key``, re-issued shortly before it expires."""
+    def token(self, api_key: str, *, force: bool = False, generation: int | None = None) -> str:
+        """A bearer token for ``api_key``, re-issued shortly before it expires.
+
+        ``generation``: refuse if ``forget_token`` was called since – a sync still
+        running after a disconnect must not contact Garmin again.
+        """
         self.check_key_format(api_key)
-        fingerprint = hashlib.sha256(api_key.encode()).hexdigest()
-        with self._lock:
-            cached, now = self._cached, self._clock()
-            # A key that itself expires soon yields short tokens: those are not
-            # re-issued on every request, only every few minutes.
-            if (
-                not force
-                and cached is not None
-                and cached[0] == fingerprint
-                and now < cached[2]
-                and (cached[2] - now > TOKEN_REFRESH_MARGIN_S or now - cached[3] < MIN_REISSUE_INTERVAL_S)
-            ):
-                return cached[1]
+        fingerprint = _fingerprint(api_key)
+        with self._exchange_lock:  # one exchange at a time; ``_lock`` is never held while waiting for Garmin
+            started = self.generation if generation is None else generation
+            cached, now = self._cached.get(fingerprint), self._clock()
+            self._require_generation(started)
+            # Short-lived tokens (a key that expires soon, odd clocks) are not
+            # re-issued on every request, only every few minutes; a token that
+            # really ran out answers 401, which forces a new one.
+            if not force and cached is not None and (cached[1] - now > TOKEN_REFRESH_MARGIN_S or now - cached[2] < MIN_REISSUE_INTERVAL_S):
+                return cached[0]
             token, expiry, known = self._exchange(api_key)
-            self._cached = (fingerprint, token, expiry, now, known)
+            with self._lock:
+                self._require_generation(started)  # disconnected in the meantime: do not keep the token
+                self._cached.pop(fingerprint, None)
+                self._cached[fingerprint] = (token, expiry, now, known)
+                while len(self._cached) > 2:
+                    del self._cached[next(iter(self._cached))]
             return token
+
+    def _require_generation(self, generation: int) -> None:
+        if generation != self.generation:
+            raise IntegrationError("Die Verbindung zu Garmin wurde getrennt.")
 
     def forget_token(self) -> None:
         with self._lock:
-            self._cached = None
+            self.generation += 1
+            self._cached.clear()
 
-    def key_expires_at(self) -> int | None:
-        """When the API key itself runs out, if Garmin's last token revealed it.
+    def key_expires_at(self, api_key: str | None) -> int | None:
+        """When ``api_key`` itself runs out, if Garmin's last token revealed it.
 
         Tokens live 24 h unless the key expires sooner – a shorter token
-        lifetime therefore marks the key's expiry.
+        lifetime therefore marks the key's expiry (at most a day ahead).
         """
-        with self._lock:
-            cached = self._cached
-        if cached is None or not cached[4] or cached[2] - cached[3] > TOKEN_MAX_LIFETIME_S - TOKEN_REFRESH_MARGIN_S:
+        if not api_key:
             return None
-        return int(cached[2])
+        with self._lock:
+            cached = self._cached.get(_fingerprint(api_key))
+        if cached is None or not cached[3] or cached[1] - cached[2] > TOKEN_MAX_LIFETIME_S - TOKEN_REFRESH_MARGIN_S:
+            return None
+        return int(cached[1])
 
     def _exchange(self, api_key: str) -> tuple[str, float, bool]:
         try:
-            with self.http_client() as http:
-                resp = http.post(TOKEN_PATH, headers={"Authorization": f"ApiKey {api_key}", "Accept": "*/*"})
+            with (
+                self.http_client() as http,
+                http.stream("POST", TOKEN_PATH, headers={"Authorization": f"ApiKey {api_key}", "Accept": "*/*"}) as resp,
+            ):
+                status = resp.status_code
+                body = _read_capped(resp, MAX_TOKEN_LEN) if status == 200 else b""
         except httpx.HTTPError as exc:
             raise IntegrationError("Garmin Connect ist momentan nicht erreichbar.") from exc
-        if resp.status_code in (400, 401, 403):
+        except _SoftError as exc:
+            raise IntegrationError("Garmin lieferte ein unerwartetes Token.") from exc
+        if status in (400, 401, 403):
             raise IntegrationError(self.AUTH_MESSAGE, auth=True)
-        if resp.status_code == 429:
+        if status == 429:
             raise IntegrationError("Garmin begrenzt gerade die Anfragen. Später erneut versuchen.", rate_limited=True)
-        if resp.status_code != 200 or len(resp.content) > MAX_TOKEN_LEN:
+        if status != 200:
             raise IntegrationError("Garmin Connect ist momentan nicht erreichbar.")
-        token = resp.text.strip()
+        token = body.decode("ascii", "replace").strip()
         if not JWT_RE.fullmatch(token):
             raise IntegrationError("Garmin lieferte ein unerwartetes Token.")
         now = self._clock()
-        expiry = _jwt_expiry(token)
-        if expiry is None:  # unknown lifetime → use the token for one hour
-            return token, now + 2 * TOKEN_REFRESH_MARGIN_S, False
-        # Never trust a lifetime beyond what Garmin documents.
-        return token, min(expiry, now + TOKEN_MAX_LIFETIME_S), True
+        exp, iat = _jwt_lifetime(token)
+        if exp is not None and iat is not None and exp > iat:
+            # Lifetime from Garmin's own clock, anchored to ours: a wrong host
+            # clock can neither expire the token at once nor fake a key expiry.
+            return token, now + min(exp - iat, TOKEN_MAX_LIFETIME_S), True
+        if exp is not None and exp > now + 60:
+            return token, min(exp, now + TOKEN_MAX_LIFETIME_S), True  # never beyond what Garmin documents
+        return token, now + 2 * TOKEN_REFRESH_MARGIN_S, False  # unknown lifetime → use it for two hours
 
     def validate(self, api_key: str) -> None:
         """Exchange the key once – proves that Garmin accepts it."""

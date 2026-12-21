@@ -4,6 +4,7 @@
   import Logo from "../lib/components/Logo.svelte";
   import Spinner from "../lib/components/Spinner.svelte";
   import Icon from "../lib/components/Icon.svelte";
+  import InsecureNotice from "../lib/components/InsecureNotice.svelte";
 
   let { onlogin }: { onlogin: () => void } = $props();
   let password = $state("");
@@ -34,6 +35,7 @@
       <h1 class="title-xl">Willkommen zurück</h1>
       <p class="muted">Deine Daten bleiben auf deinem Server – verschlüsselt.</p>
     </div>
+    <InsecureNotice />
     <div class="field">
       <label for="pw">Passwort</label>
       <!-- svelte-ignore a11y_autofocus -->

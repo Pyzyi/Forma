@@ -6,6 +6,7 @@ import asyncio
 import contextlib
 import logging
 import os
+import re
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -21,10 +22,11 @@ from .api import auth, coach, connections, data, profile
 from .api import settings as settings_api
 from .config import Settings, load_settings
 from .context import AppContext, build_context
-from .core.http import HostValidationMiddleware, SecurityHeadersMiddleware
+from .core.http import BASE_HEADERS, HostValidationMiddleware, SecurityHeadersMiddleware
 from .core.ratelimit import BodySizeLimitMiddleware
 
 log = logging.getLogger("forma")
+_SAFE_LOC = re.compile(r"[A-Za-z0-9_]{1,40}")
 
 
 def _configure_logging(level: str) -> None:
@@ -86,6 +88,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+            await run_in_threadpool(ctx.db.checkpoint)  # a copy of forma.db alone is then complete
 
     app = FastAPI(
         title="Forma",
@@ -99,13 +102,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RequestValidationError)
     async def validation_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
         # Do not echo submitted values back (they may contain passwords or keys).
-        fields = sorted({".".join(str(p) for p in e.get("loc", [])[1:]) for e in exc.errors()})
+        # Location parts can contain client-chosen dict keys: keep only plain names.
+        fields = sorted({".".join(p for p in (str(x) for x in e.get("loc", [])[1:]) if _SAFE_LOC.fullmatch(p)) for e in exc.errors()})
         return JSONResponse({"detail": "Ungültige Eingabe.", "fields": fields}, status_code=422)
 
     @app.exception_handler(Exception)
     async def error_handler(_: Request, exc: Exception) -> JSONResponse:
         log.error("Unhandled error: %s", type(exc).__name__, exc_info=exc)
-        return JSONResponse({"detail": "Interner Fehler."}, status_code=500)
+        # Runs in Starlette's outermost error middleware, i.e. outside
+        # SecurityHeadersMiddleware – add the hardening headers here as well.
+        headers = {k.decode(): v.decode() for k, v in BASE_HEADERS}
+        headers["cache-control"] = "no-store"
+        return JSONResponse({"detail": "Interner Fehler."}, status_code=500, headers=headers)
 
     for module in (auth, connections, profile, data, coach, settings_api):
         app.include_router(module.router)
@@ -120,7 +128,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     _mount_frontend(app, settings.static_dir)
 
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=64 * 1024)
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=16 * 1024, read_timeout_s=15.0)
     app.add_middleware(_SelectiveGZip)  # type: ignore[arg-type]
     app.add_middleware(SecurityHeadersMiddleware, hsts=settings.cookie_secure == "true")
     app.add_middleware(HostValidationMiddleware, allowed_hosts=settings.allowed_hosts)
@@ -156,13 +164,22 @@ def _mount_frontend(app: FastAPI, static_dir: Path) -> None:
 def run() -> None:
     import uvicorn
 
+    from .core.protocol import HeaderTimeoutProtocol
+
     uvicorn.run(
         "app.main:create_app",
         factory=True,
-        host=os.environ.get("FORMA_HOST", "0.0.0.0"),  # nosec B104 - container listens on its own network namespace
+        # Local default; the container image sets FORMA_HOST=0.0.0.0 for its own
+        # network namespace (published ports decide what is reachable).
+        host=os.environ.get("FORMA_HOST", "127.0.0.1"),
         port=int(os.environ.get("FORMA_PORT", "8080")),
         proxy_headers=False,  # forwarded headers are evaluated explicitly (FORMA_TRUSTED_PROXIES)
         server_header=False,
         access_log=False,  # privacy: no per-request logs with IPs/paths
         log_level="warning",
+        # Caps open connections/requests: beyond this, new connections get a 503
+        # instead of tying up memory (a single user never needs more).
+        limit_concurrency=64,
+        timeout_keep_alive=5,
+        http=HeaderTimeoutProtocol,
     )

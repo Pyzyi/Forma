@@ -13,13 +13,14 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
-from typing import Any
+from typing import Any, NamedTuple
 
 from ..core.dates import local_day
+from ..core.guard import Token, WriteGuard
 from ..db.store import Store, now
 from ..integrations import Integrations
 from ..integrations.base import IntegrationError
-from ..integrations.garmin import CHUNK_DAYS, STRENGTH_TYPES, GarminSession
+from ..integrations.garmin import CHUNK_DAYS, DAILY_LABELS, STRENGTH_TYPES, GarminSession
 from .profile import ProfileService
 
 log = logging.getLogger(__name__)
@@ -27,6 +28,7 @@ log = logging.getLogger(__name__)
 RECENT_REFRESH_DAYS = 2  # days are re-fetched because sleep/HRV finalise late
 LINK_START_TOLERANCE_S = 20 * 60
 DEFAULT_RETENTION_DAYS = 730
+GARMIN_STATE = ("garmin", "garmin_retry", "garmin_span")  # reset together on (dis)connect
 
 
 @dataclass
@@ -71,14 +73,29 @@ def link_sessions(garmin: list[tuple[str, int, int, str]], hevy: list[tuple[str,
     return links
 
 
+class _Cutoff(NamedTuple):
+    """Records older than this are expired; ``days`` is None without a limit."""
+
+    day: str
+    ts: int
+    days: int | None
+
+
+class _SourceChangedError(Exception):
+    """The source was disconnected or reconnected while this sync was running."""
+
+
 class SyncEngine:
-    def __init__(self, store: Store, integrations: Integrations, backfill_days: int) -> None:
+    def __init__(self, store: Store, integrations: Integrations, backfill_days: int, guard: WriteGuard | None = None) -> None:
         self.store = store
         self.integrations = integrations
         self.backfill_days = backfill_days
         self.profile = ProfileService(store)
         self.status = SyncStatus()
+        self.guard = guard or WriteGuard()
         self._lock = threading.Lock()
+        self._tokens: dict[str, Token] = {}
+        self._notices: dict[str, str] = {}
 
     # -- public ------------------------------------------------------------
     def run(self) -> bool:
@@ -121,20 +138,42 @@ class SyncEngine:
         return self._lock.locked()
 
     # -- helpers -----------------------------------------------------------
+    @contextmanager
+    def _writing(self, source: str) -> Iterator[None]:
+        """Write sync results only while the source is still the one this run started
+        with; a disconnect or reconnect in the meantime cancels the run."""
+        with self.guard.current((source,), self._tokens[source]) as ok:
+            if not ok:
+                raise _SourceChangedError
+            yield
+
     def _guard(self, source: str, fn: Any) -> None:
+        self._tokens[source] = self.guard.token(source)
+        self._notices.pop(source, None)
         self.store.update_sync_state(source, last_attempt=now())
+        error: str | None = None
         try:
             fn()
-            self.store.update_sync_state(source, last_success=now(), last_error=None)
+        except _SourceChangedError:
+            log.info("%s sync stopped: source changed", source)
+            return
         except IntegrationError as exc:
-            msg = str(exc)
-            self.status.errors[source] = msg
-            self.store.update_sync_state(source, last_error=("auth:" if exc.auth else "") + msg)
-            log.warning("%s sync failed: %s", source, msg)
+            error = ("auth:" if exc.auth else "") + str(exc)
+            self.status.errors[source] = str(exc)
+            log.warning("%s sync failed: %s", source, exc)
         except Exception:  # never let one source kill the scheduler
             log.exception("%s sync crashed", source)
-            self.status.errors[source] = "Interner Fehler bei der Synchronisation."
-            self.store.update_sync_state(source, last_error="Interner Fehler bei der Synchronisation.")
+            error = "Interner Fehler bei der Synchronisation."
+            self.status.errors[source] = error
+        try:
+            with self._writing(source):
+                if error is None:
+                    # A notice (e.g. a data set Garmin refuses) is shown, but the sync counts as successful.
+                    self.store.update_sync_state(source, last_success=now(), last_error=self._notices.get(source))
+                else:
+                    self.store.update_sync_state(source, last_error=error)
+        except _SourceChangedError:
+            pass
 
     def _sync_garmin(self) -> None:
         self.status.phase = "garmin"
@@ -182,43 +221,81 @@ class SyncEngine:
         return chunks
 
     def _sync_garmin_session(self, session: GarminSession) -> None:
-        self.profile.apply_synced(session.profile(), "garmin")
+        profile = session.profile()
+        with self._writing("garmin"):
+            self.profile.apply_synced(profile, "garmin")
         today = date.today()
         days, retry = self._garmin_days(today)
         cursor_raw = self.store.get_sync_state("garmin")["cursor"]
         cursor = date.fromisoformat(cursor_raw) if cursor_raw else None
 
         total, done = max(1, len(days)), 0
+        refused = False
         for chunk in self._chunks(days):
-            if not self.store.has_secret("garmin_api_key"):
-                return  # disconnected while this sync was running
             first, last = chunk[-1].isoformat(), chunk[0].isoformat()
             payloads, complete = session.days(first, last)
-            existing = self.store.get_daily_range(first, last)
-            for d in chunk:
-                iso = d.isoformat()
-                if complete:
-                    retry.discard(d)
-                else:
-                    retry.add(d)
-                payload = payloads.get(iso)
-                if payload:
-                    # Merge: a partial response must not wipe values fetched earlier.
-                    self.store.upsert_daily(iso, {**(existing.get(iso) or {}), **payload})
-            if cursor is None or chunk[-1] < cursor:
-                cursor = chunk[-1]
-                self.store.update_sync_state("garmin", cursor=first)
-            self.store.update_sync_state("garmin_retry", cursor=",".join(sorted(x.isoformat() for x in retry)[-90:]))
+            if not payloads and session.denied >= DAILY_LABELS:
+                # Everything refused: a block or a key without permissions, not
+                # "no data". Stop before the days count as fetched; activities
+                # and weight may still be available.
+                refused = True
+                break
+            with self._writing("garmin"):
+                existing = self.store.get_daily_range(first, last)
+                oldest_kept = self._retention_cutoff().day
+                for d in chunk:
+                    iso = d.isoformat()
+                    if complete:
+                        retry.discard(d)
+                    else:
+                        retry.add(d)
+                    payload = payloads.get(iso)
+                    if payload and iso >= oldest_kept:
+                        # Merge: a partial response must not wipe values fetched earlier.
+                        self.store.upsert_daily(iso, {**(existing.get(iso) or {}), **payload})
+                # Retry list first: if the process dies in between, a day is fetched
+                # once too often rather than never again. Not truncated: the
+                # backfill window bounds it (see ``_garmin_days``).
+                self.store.update_sync_state("garmin_retry", cursor=",".join(sorted(x.isoformat() for x in retry)))
+                if cursor is None or chunk[-1] < cursor:
+                    cursor = chunk[-1]
+                    self.store.update_sync_state("garmin", cursor=first)
             done += len(chunk)
             self.status.progress = 0.8 * done / total
             self.status.message = f"Garmin: {done}/{total} Tage"
 
         span_start = min(days).isoformat() if days else today.isoformat()
+        # A span whose activities/weigh-ins could not be fetched completely last
+        # time is fetched again until it succeeds (otherwise the backfill would
+        # be lost for good after one failed call).
+        pending = self.store.get_sync_state("garmin_span")["cursor"]
+        if pending and pending < span_start:
+            span_start = max(pending, (today - timedelta(days=self.backfill_days - 1)).isoformat())
         self.status.message = "Garmin: Aktivitäten"
-        for aid, start_ts, payload in session.activities(span_start, today.isoformat()):
-            self.store.upsert_activity(aid, "garmin", start_ts, payload)
-        for mid, day, payload in session.weighins(span_start, today.isoformat()):
-            self.store.upsert_body(mid, day, "garmin", payload)
+        # Marked as pending before fetching: an abort in between (rate limit,
+        # network, crash) leaves the marker, so the span is fetched again.
+        with self._writing("garmin"):
+            self.store.update_sync_state("garmin_span", cursor=span_start)
+        failed_before = session.failed_calls
+        activities = session.activities(span_start, today.isoformat())
+        weighins = session.weighins(span_start, today.isoformat())
+        if session.denied:
+            self._notices["garmin"] = (
+                "Garmin stellt für diesen Schlüssel nicht bereit: "
+                + ", ".join(sorted(session.denied))
+                + ". Nach einer Änderung bei Garmin den Schlüssel neu verbinden, dann wird der Verlauf nachgeladen."
+            )
+        with self._writing("garmin"):
+            keep = self._retention_cutoff()  # expired records are not stored in the first place
+            for aid, start_ts, payload in activities:
+                if start_ts >= keep.ts:
+                    self.store.upsert_activity(aid, "garmin", start_ts, payload)
+            for mid, day, payload in weighins:
+                if day >= keep.day:
+                    self.store.upsert_body(mid, day, "garmin", payload)
+            self.store.update_sync_state("garmin_span", cursor=span_start if session.failed_calls > failed_before else None)
+        if refused:
+            raise IntegrationError("Garmin verweigert derzeit den Zugriff auf alle Tageswerte. Forma versucht es erneut.")
 
     def _sync_hevy(self) -> None:
         self.status.phase = "hevy"
@@ -230,25 +307,34 @@ class SyncEngine:
         with self.integrations.hevy(key) as client:
             tpl_state = self.store.get_sync_state("hevy_templates")
             if not tpl_state["last_success"] or now() - tpl_state["last_success"] > 7 * 86400:
-                self.store.upsert_templates(client.templates())
-                self.store.update_sync_state("hevy_templates", last_success=now())
+                templates = client.templates()
+                with self._writing("hevy"):
+                    self.store.upsert_templates(templates)
+                    self.store.update_sync_state("hevy_templates", last_success=now())
 
             cursor = self.store.get_sync_state("hevy")["cursor"]
+            deleted: list[str] = []
             if cursor:
                 updated, deleted = client.workout_events(cursor)
-                for wid in deleted:
-                    self.store.delete_activity(wid)
                 # Deletion is final in Hevy – never resurrect a workout from an older "updated" event.
                 gone = set(deleted)
                 updated = [u for u in updated if u[0] not in gone]
             else:
                 updated = list(client.workouts())
+            measurements = list(client.body_measurements())
+        with self._writing("hevy"):
+            keep = self._retention_cutoff()  # expired records are not stored in the first place
+            for wid in deleted:
+                self.store.delete_activity(wid)
+            if not cursor:
                 self._drop_missing_hevy(updated)
             for wid, start_ts, payload in updated:
-                self.store.upsert_activity(wid, "hevy", start_ts, payload)
-            for mid, day, payload in client.body_measurements():
-                self.store.upsert_body(mid, day, "hevy", payload)
-        self.store.update_sync_state("hevy", cursor=started)
+                if start_ts >= keep.ts:
+                    self.store.upsert_activity(wid, "hevy", start_ts, payload)
+            for mid, day, payload in measurements:
+                if day >= keep.day:
+                    self.store.upsert_body(mid, day, "hevy", payload)
+            self.store.update_sync_state("hevy", cursor=started)
         self.status.progress = max(self.status.progress, 0.95)
 
     def _drop_missing_hevy(self, fetched: list[tuple[str, int, dict[str, Any]]]) -> None:
@@ -277,11 +363,16 @@ class SyncEngine:
             if a.linked_id != target:
                 self.store.set_activity_link(a.id, target)
 
-    def _apply_retention(self) -> None:
+    def _retention_cutoff(self) -> _Cutoff:
         days = self.store.get_settings().get("retention_days", DEFAULT_RETENTION_DAYS)
         if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
+            return _Cutoff("", 0, None)
+        return _Cutoff((date.today() - timedelta(days=days)).isoformat(), int(time.time()) - days * 86400, days)
+
+    def _apply_retention(self) -> None:
+        keep = self._retention_cutoff()
+        if keep.days is None:
             return
-        cutoff = date.today() - timedelta(days=days)
-        removed = self.store.purge_before(cutoff.isoformat(), int(time.time()) - days * 86400)
+        removed = self.store.purge_before(keep.day, keep.ts)
         if removed:
-            self.store.audit("retention.purge", f"{removed} Einträge älter als {days} Tage gelöscht")
+            self.store.audit("retention.purge", f"{removed} Einträge älter als {keep.days} Tage gelöscht")

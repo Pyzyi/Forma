@@ -2,7 +2,7 @@
   import { ApiError, get } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import { duration, n, shortDate } from "../lib/format";
-  import { MUSCLES } from "../lib/labels";
+  import { MUSCLES, labelOf } from "../lib/labels";
   import type { Session, Strength } from "../lib/types";
   import Chart from "../lib/components/Chart.svelte";
   import Segmented from "../lib/components/Segmented.svelte";
@@ -75,7 +75,7 @@
     if (!strength) return [];
     const entries = Object.entries(strength.muscle_sets_7d).filter(([, v]) => v > 0);
     const max = Math.max(20, ...entries.map(([, v]) => v));
-    return entries.map(([k, v]) => ({ key: k, label: MUSCLES[k] ?? k, sets: v, pct: (v / max) * 100, zone: v < 10 ? "low" : v <= 20 ? "ok" : "high" }));
+    return entries.map(([k, v]) => ({ key: k, label: labelOf(MUSCLES, k), sets: v, pct: (v / max) * 100, zone: v < 10 ? "low" : v <= 20 ? "ok" : "high" }));
   });
   const muscleScale = $derived(Math.max(20, ...muscleRows.map((r) => r.sets)));
 </script>

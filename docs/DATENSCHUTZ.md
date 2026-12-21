@@ -8,22 +8,22 @@ Dieses Dokument ist keine Rechtsberatung.
 
 | Kategorie | Beispiele | Quelle | Art. 9? |
 |---|---|---|---|
-| Kontodaten | Passwort-Hash, Sitzungen (gehasht), Audit-Log | Nutzer, System | nein |
+| Kontodaten | Passwort-Hash, Sitzungen und bekannte Geräte (gehasht), Audit-Log | Nutzer, System | nein |
 | Zugangsdaten | Garmin-API-Schlüssel, Hevy-API-Key, OpenRouter-API-Key | Nutzer | nein |
 | Profil | Geburtsdatum, Geschlecht, Größe, Gewicht, Ziele, Erfahrung, Einschränkungen | Nutzer, Garmin, Hevy | teilweise (Gesundheit) |
 | Gesundheitswerte | Schlaf, HRV, Ruhepuls, Body Battery, Stress, SpO₂, Atmung, VO2max | Garmin | **ja** |
 | Training | Aktivitäten, Herzfrequenz, Sätze, Gewichte, Wiederholungen | Garmin, Hevy | **ja** |
 | Coach | Chatverlauf, Tagesbriefings | Nutzer, Mistral | **ja** |
 
-Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telemetrie, kein Tracking und keine Cookies außer dem technisch nötigen Sitzungs-Cookie.
+Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telemetrie, kein Tracking und keine Cookies außer zwei technisch nötigen: dem Sitzungs-Cookie und einem Geräte-Cookie (Zufallswert, höchstens 400 Tage), das bekannte Geräte von der globalen Login-Sperre ausnimmt.
 
 ## Grundsätze nach Art. 5 und Art. 25 DSGVO
 
 | Grundsatz | Umsetzung |
 |---|---|
-| Rechtmäßigkeit und Transparenz | Onboarding erklärt jede Verbindung; „Geteilte Daten“ zeigt den exakten KI-Kontext vor dem Senden. |
+| Rechtmäßigkeit und Transparenz | Onboarding erklärt jede Verbindung; „Geteilte Daten“ zeigt den Datenblock für die KI, auch schon vor der Einwilligung. |
 | Zweckbindung | Daten dienen nur der Anzeige und Auswertung für die nutzende Person; keine Weitergabe außer an den gewählten KI-Dienst. |
-| Datenminimierung | Kein GPS, keine Rohdaten-Streams. An den Coach geht ein begrenzter Auszug: Alter (nicht das Geburtsdatum), Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte), bis zu 12 Einheiten mit Übungsnamen, Gewichten, Wiederholungen und RPE, die Top-6-Bestwerte und die letzten 20 Chatnachrichten. Übungsnamen können selbst vergebene Freitexte aus Hevy sein. Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
+| Datenminimierung | Kein GPS, keine Rohdaten-Streams. An den Coach geht ein begrenzter Auszug: Alter (nicht das Geburtsdatum), Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, Erholung), bis zu 12 Einheiten mit Übungsnamen, Gewichten, Wiederholungen, RPE, Distanz und Herzfrequenz, die Trainingsbelastung der letzten 4 Wochen, die sechs besten Kraftwerte der letzten 8 Wochen und die letzten 20 Chatnachrichten. Übungsnamen können selbst vergebene Freitexte aus Hevy sein. Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
 | Richtigkeit | Manuelle Korrekturen haben Vorrang vor synchronisierten Werten und lassen sich zurücksetzen. |
 | Speicherbegrenzung | Aufbewahrungsfrist einstellbar (1, 2 oder 5 Jahre, oder unbegrenzt; Standard 2 Jahre). Ältere Daten werden automatisch gelöscht. |
 | Integrität und Vertraulichkeit | AES-256-GCM für Inhalte, Argon2id, gehärteter Container; siehe [SECURITY.md](../SECURITY.md). |
@@ -31,9 +31,11 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 
 ## Einwilligung für den KI-Coach (Art. 9 Abs. 2 lit. a)
 
-- Die Einwilligung wird in *Einstellungen → KI-Coach* aktiv erteilt, mit Datum gespeichert und im Audit-Log festgehalten.
+- Die Einwilligung wird im Onboarding oder in *Einstellungen → KI-Coach* aktiv erteilt, mit Datum gespeichert und im Audit-Log festgehalten.
 - Ein Widerruf ist jederzeit mit einem Klick möglich. Danach wird nichts mehr übertragen.
-- Ohne Einwilligung lehnt der Server jeden Coach-Aufruf ab, nicht nur die Oberfläche.
+- Ohne Einwilligung lehnt der Server jeden Aufruf ab, der Daten an die KI sendet (Chat und Briefing), nicht nur die Oberfläche.
+- Die Einwilligung gilt für die angezeigten Empfänger. Wer „Nur Mistral AI“ oder Zero Data Retention abschaltet, muss neu einwilligen; sonst wird der Coach deaktiviert.
+- Die Einwilligung ist freiwillig: Das Onboarding lässt sich auch mit hinterlegtem Schlüssel ohne sie abschließen.
 
 ## Empfänger und Drittlandtransfer
 
@@ -41,15 +43,15 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 |---|---|---|
 | Garmin | Abruf der eigenen Daten über die offizielle Personal API | Daten liegen dort ohnehin; Forma liest nur. Der Schlüssel lässt sich in Garmin Connect jederzeit widerrufen. Ob Garmin-Daten an den optionalen KI-Coach gehen, entscheidet allein die Einwilligung in Forma. |
 | Hevy | Abruf der eigenen Workouts | Nur lesende API-Aufrufe. |
-| OpenRouter (USA) → Mistral AI (EU) | KI-Coach | OpenRouter leitet nur an Mistral weiter (`only`, `allow_fallbacks: false`), mit Zero Data Retention (`zdr`) und ohne Trainingsnutzung (`data_collection: deny`). Für OpenRouter als US-Anbieter gelten dessen Bedingungen bzw. das EU-US Data Privacy Framework, soweit zertifiziert. Wer das vermeiden will, nutzt den Coach nicht; alle anderen Funktionen arbeiten vollständig lokal. |
+| OpenRouter (USA) → Mistral AI (EU) | KI-Coach | Voreingestellt leitet OpenRouter nur an Mistral weiter (`only`, `allow_fallbacks: false`) und nur an Endpunkte mit Zero Data Retention (`zdr`); beides lässt sich in den Einstellungen abschalten, dann können andere Hosting-Anbieter die Daten erhalten bzw. vorübergehend speichern. Eine Trainingsnutzung ist immer ausgeschlossen (`data_collection: deny`). Für OpenRouter als US-Anbieter gelten dessen Bedingungen bzw. das EU-US Data Privacy Framework, soweit zertifiziert. Wer das vermeiden will, nutzt den Coach nicht; alle anderen Funktionen arbeiten vollständig lokal. |
 
 ## Betroffenenrechte
 
 | Recht | In Forma |
 |---|---|
-| Auskunft, Art. 15 / Datenübertragbarkeit, Art. 20 | *Einstellungen → Datenschutz → Export*: vollständiger, maschinenlesbarer JSON-Export (nach erneuter Passworteingabe). |
+| Auskunft, Art. 15 / Datenübertragbarkeit, Art. 20 | *Einstellungen → Datenschutz → Export*: maschinenlesbarer JSON-Export aller gespeicherten personenbezogenen Daten (nach erneuter Passworteingabe). Nicht enthalten sind Passwort-Hash, Tokens und API-Schlüssel. |
 | Berichtigung, Art. 16 | Profil jederzeit änderbar; manuelle Werte überschreiben synchronisierte. |
-| Löschung, Art. 17 | „Gesundheitsdaten löschen“ (Messwerte, Trainings, Coach-Verlauf sowie die gesundheitsbezogenen Profilfelder wie Gewicht, Körperfett, VO2max, Herzfrequenzwerte und Einschränkungen; Konto, Verbindungen und Präferenzen bleiben) oder „Alles löschen“ (inklusive Konto und Zugangsdaten, mit Schlüsselrotation). Beides erfordert Passwort und Bestätigungswort. |
+| Löschung, Art. 17 | „Gesundheitsdaten löschen“ (Messwerte, Trainings, Coach-Verlauf sowie die gesundheitsbezogenen Profilfelder wie Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Zielgewicht und Einschränkungen; Konto, Verbindungen und Präferenzen bleiben) oder „Alles löschen“ (inklusive Konto und Zugangsdaten, mit Schlüsselrotation). Beides erfordert Passwort und Bestätigungswort. Solange Garmin oder Hevy verbunden sind, lädt der nächste Abgleich Daten erneut; vorher trennen, wenn das nicht gewünscht ist. Nach „Alles löschen“ auch Backups und gesicherte Kopien des Master-Schlüssels löschen. |
 | Widerruf, Art. 7 Abs. 3 | Einwilligung für den Coach jederzeit widerrufbar. |
 | Einschränkung, Art. 18 / Widerspruch, Art. 21 | Verbindungen lassen sich einzeln trennen; danach werden keine Daten mehr abgerufen (ein gerade laufender Abgleich wird noch beendet). |
 
@@ -60,7 +62,7 @@ Hinweis: Löschen in Forma entfernt die Daten *aus Forma*. Die Daten bei Garmin 
 Siehe [SECURITY.md](../SECURITY.md) und [BSI-GRUNDSCHUTZ.md](BSI-GRUNDSCHUTZ.md). Für den Betrieb empfohlen:
 
 1. Zugriff nur aus dem Heimnetz oder per VPN; sonst TLS-Reverse-Proxy.
-2. Verschlüsselte Backups von `data/`; den Schlüssel aus `keys/` getrennt aufbewahren (z. B. Passwortmanager).
+2. Verschlüsselte Backups von `data/` (`/DATA/AppData/forma/data`); dafür den Container stoppen und den ganzen Ordner kopieren (nicht nur `forma.db`); den Schlüssel (`/DATA/.forma-keys`) getrennt aufbewahren, z. B. im Passwortmanager.
 3. Regelmäßige Updates des Containers (Dependabot-PRs, neues Image bauen).
 4. Host-Festplattenverschlüsselung, wenn das Gerät physisch zugänglich ist.
 

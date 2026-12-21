@@ -95,8 +95,8 @@ def test_export_covers_every_table_with_personal_data(client: TestClient, ctx: A
         "audit_log": "audit_log",
         "secrets": "connections",  # presence only, never the values
     }
-    # Not personal content: password hash, hashed session tokens, internal metadata.
-    internal = {"app_user", "sessions", "meta"}
+    # Not personal content: password hash, hashed session/device tokens, internal metadata.
+    internal = {"app_user", "sessions", "trusted_devices", "meta"}
     tables = {r[0] for r in ctx.db.conn().execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")}
     assert tables == set(table_to_key) | internal, "new table: decide whether it belongs in the export"
     assert all(k in data for k in table_to_key.values())

@@ -3,6 +3,7 @@
   import { app } from "../../app.svelte";
   import type { Settings } from "../../types";
   import Icon from "../Icon.svelte";
+  import Modal from "../Modal.svelte";
   import PasswordPrompt from "../PasswordPrompt.svelte";
 
   let { settings = $bindable() }: { settings: Settings } = $props();
@@ -24,7 +25,9 @@
     "setup.code_rejected": "Falscher Setup-Code",
     "sync.manual": "Manuelle Synchronisation",
     "auth.password_changed": "Passwort geändert",
+    "privacy.confirm_failed": "Falsches Passwort bei Export oder Löschung",
     "auth.password_change_failed": "Passwortänderung fehlgeschlagen",
+    "auth.session_revoked": "Sitzung abgemeldet",
     "auth.sessions_revoked": "Andere Sitzungen abgemeldet",
     "privacy.export": "Datenexport",
     "privacy.health_data_erased": "Gesundheitsdaten gelöscht",
@@ -40,6 +43,7 @@
   let exportOpen = $state(false);
   let eraseHealthOpen = $state(false);
   let eraseAllOpen = $state(false);
+  let keyNotice = $state(false);
   let events = $state<Event[] | null>(null);
   let showAll = $state(false);
 
@@ -81,9 +85,10 @@
   }
 
   async function eraseAll(password: string) {
-    await post("/api/privacy/erase-all", { password });
+    const res = await post<{ key_rotated: boolean }>("/api/privacy/erase-all", { password });
     setCsrf(null);
-    location.replace("/");
+    if (res.key_rotated) location.replace("/");
+    else keyNotice = true;
   }
 
   const visible = $derived(showAll ? events : events?.slice(0, 8));
@@ -116,7 +121,7 @@
     <span class="ico warn"><Icon name="database" size={18} /></span>
     <div class="grow">
       <p class="small strong">Gesundheitsdaten löschen</p>
-      <p class="tiny faint">Entfernt alle synchronisierten Daten und den Coach-Verlauf. Konto, Profil und Verbindungen bleiben erhalten.</p>
+      <p class="tiny faint">Entfernt Messwerte, Trainings, Coach-Verlauf und gesundheitsbezogene Profilangaben. Konto, Verbindungen und Präferenzen bleiben erhalten.</p>
     </div>
     <button class="btn btn-sm btn-danger" onclick={() => (eraseHealthOpen = true)}>Löschen</button>
   </div>
@@ -157,12 +162,19 @@
 </PasswordPrompt>
 
 <PasswordPrompt bind:open={eraseHealthOpen} title="Gesundheitsdaten löschen?" action="Endgültig löschen" danger confirmWord="LÖSCHEN" onconfirm={eraseHealth}>
-  Alle synchronisierten Messwerte und Trainings, der Coach-Verlauf sowie gesundheitsbezogene Profilangaben (Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Einschränkungen) werden dauerhaft gelöscht. Konto, Verbindungen und Präferenzen bleiben. Bei der nächsten Synchronisation lädt Forma die Garmin-Daten der letzten Wochen (Erstabgleich-Zeitraum) und alle Hevy-Workouts erneut.
+  Alle synchronisierten Messwerte und Trainings, der Coach-Verlauf sowie gesundheitsbezogene Profilangaben (Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Zielgewicht, Einschränkungen) werden dauerhaft gelöscht. Konto, Verbindungen und Präferenzen bleiben. Bei der nächsten Synchronisation lädt Forma die Garmin-Daten der letzten Wochen (Erstabgleich-Zeitraum) und alle Hevy-Workouts erneut.
 </PasswordPrompt>
 
 <PasswordPrompt bind:open={eraseAllOpen} title="Instanz zurücksetzen?" action="Alles löschen" danger confirmWord="LÖSCHEN" onconfirm={eraseAll}>
-  Sämtliche Daten, Zugangsschlüssel und dein Konto werden unwiderruflich gelöscht. Danach ist ein neuer Setup-Code aus dem Container-Log nötig.
+  Sämtliche Daten, Zugangsschlüssel und dein Konto werden unwiderruflich gelöscht. Danach ist ein neuer Setup-Code aus dem Container-Log nötig. Lösche auch deine Backups und jede gesicherte Kopie des Master-Schlüssels – mit ihr bleiben alte Backups lesbar.
 </PasswordPrompt>
+
+<Modal bind:open={() => keyNotice, () => location.replace("/")} title="Daten gelöscht – Schlüssel noch ersetzen">
+  <p class="muted small">Alle Daten sind gelöscht. Der Master-Schlüssel konnte aber nicht automatisch ersetzt werden (er stammt aus <code>FORMA_MASTER_KEY</code> oder einer schreibgeschützten Datei). Bitte tausche ihn selbst aus, sonst bleiben alte Backups lesbar.</p>
+  {#snippet footer()}
+    <button class="btn btn-primary" onclick={() => location.replace("/")}>Verstanden</button>
+  {/snippet}
+</Modal>
 
 <style>
   section + section {

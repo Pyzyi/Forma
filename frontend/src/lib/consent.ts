@@ -1,0 +1,22 @@
+/**
+ * What the AI coach transmits – one wording for onboarding, settings and the
+ * coach page. Keep in step with `backend/app/services/coach.py`.
+ */
+export const SHARED_DATA =
+  "Alter, Geschlecht, Größe, Gewicht, Körperfett, VO2max, Herzfrequenzgrenzen, Trainingsprofil und Ziele; " +
+  "Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, Erholung); " +
+  "bis zu 12 einzelne Einheiten mit Datum, Übungen, Gewichten, Distanz und Herzfrequenz; " +
+  "Trainingsbelastung der letzten 4 Wochen; Kraft-Bestwerte der letzten 8 Wochen; die letzten 20 Chatnachrichten; " +
+  "Einschränkungen nur bei gesonderter Freigabe";
+
+export const NOT_SHARED =
+  "Nicht übermittelt werden dein Name, Geburtsdatum, Geräte- oder Konto-Kennungen und GPS-Daten. " +
+  "Selbst vergebene Übungsnamen aus Hevy gehen unverändert mit.";
+
+/** Who receives the data under the given privacy settings, and what they may keep. */
+export function recipients(onlyMistral: boolean, zdr: boolean): string {
+  return (
+    `OpenRouter (USA) und ${onlyMistral ? "Mistral AI" : "wechselnde Hosting-Anbieter des gewählten Modells"}` +
+    (zdr ? " (ohne Speicherung der Anfragen)" : " (Anfragen können dort gespeichert werden)")
+  );
+}

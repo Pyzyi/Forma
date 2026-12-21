@@ -60,12 +60,16 @@ def _workout_start(d: date) -> int:
 
 
 class FakeGarminSession:
+    def __init__(self) -> None:
+        self.failed_calls = 0
+        self.denied: set[str] = set()
+
     def close(self) -> None:
         return None
 
     def profile(self) -> dict[str, Any]:
         # The Personal API exposes no birth date, sex or height – onboarding asks for those.
-        return {"max_hr": 192, "vo2max": 51.0, "lactate_threshold_hr": 168}
+        return {"max_hr": 192, "vo2max": 51.0, "lactate_threshold_hr": 168, "weight_kg": 81.4, "body_fat_percent": 16.5}
 
     def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]:
         s, e = date.fromisoformat(start), date.fromisoformat(end)
@@ -214,7 +218,7 @@ class FakeGarminConnector:
     def forget_token(self) -> None:
         return None
 
-    def key_expires_at(self) -> int | None:
+    def key_expires_at(self, api_key: str | None) -> int | None:
         return None
 
 

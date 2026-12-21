@@ -151,12 +151,14 @@ class Analytics:
         return float(manual.value) if manual else 8.0
 
     def _latest_vo2max(self, daily: dict[str, dict[str, Any]], day: date) -> float | None:
-        """Most recent device estimate in the window, else the profile value."""
-        for d in sorted(daily, reverse=True):
-            if d <= day.isoformat() and isinstance(daily[d].get("vo2max"), (int, float)):
-                return float(daily[d]["vo2max"])
+        """A manual value wins (as everywhere), then the latest device estimate, then the synced profile value."""
         rows = self.store.get_profile()
-        field = rows.get("manual:vo2max") or rows.get("sync:vo2max")
+        field = rows.get("manual:vo2max")
+        if field is None:
+            for d in sorted(daily, reverse=True):
+                if d <= day.isoformat() and isinstance(daily[d].get("vo2max"), (int, float)):
+                    return float(daily[d]["vo2max"])
+            field = rows.get("sync:vo2max")
         return float(field.value) if field and isinstance(field.value, (int, float)) else None
 
     def recovery_series(self, start: date, end: date) -> dict[str, dict[str, Any]]:

@@ -23,8 +23,9 @@
     class={["switch", { on: checked }]}
     {disabled}
     onclick={() => {
-      checked = !checked;
-      onchange?.(checked);
+      const next = !checked;
+      checked = next; // the parent may refuse it, so do not read it back
+      onchange?.(next);
     }}
   >
     <span class="knob"></span>

@@ -18,15 +18,15 @@ Diese Übersicht ordnet die Maßnahmen in Forma den einschlägigen Bausteinen de
 
 | Thema | Umsetzung | Verantwortung |
 |---|---|---|
-| Authentisierung | Passwort ≥ 12 Zeichen, Argon2id, Login-Bremse mit exponentieller Verzögerung | App |
+| Authentisierung | Passwort ≥ 12 Zeichen mit Sperrliste häufiger Passwörter, Argon2id, Login-Bremse mit exponentieller Verzögerung | App |
 | Sitzungsverwaltung | Zufallstoken (256 Bit), serverseitig gehasht, `HttpOnly`, `SameSite=Strict`, `Secure`/`__Host-`, Leerlauf- und Maximaldauer, Widerruf, Schutz vor Session-Fixation | App |
 | Zugriffskontrolle | Alle API-Routen außer Status, Setup und Login verlangen eine gültige Sitzung und ein CSRF-Token | App |
-| Eingabevalidierung | Pydantic-Schemas mit `extra="forbid"`, Längen- und Wertebereiche; Body-Limit 64 KiB | App |
+| Eingabevalidierung | Pydantic-Schemas mit `extra="forbid"`, Längen- und Wertebereiche; Body-Limit 16 KiB | App |
 | Ausgabekodierung | Svelte-Escaping, kein `{@html}`, strikte CSP | App |
 | Schutz vor CSRF/Clickjacking | CSRF-Header-Token, `SameSite=Strict`, `frame-ancestors 'none'`, `X-Frame-Options: DENY` | App |
 | Fehlerbehandlung | Generische Fehlermeldungen ohne Interna; keine Stacktraces an Clients | App |
 | Sicherheits-Header | CSP, `nosniff`, `no-referrer`, COOP/CORP, `Permissions-Policy`, HSTS optional | App |
-| Ressourcenbegrenzung | Größen- und Zeitlimits für Antworten von Hevy und OpenRouter, Begrenzung paralleler Hash-Berechnungen, KI-Rate-Limit | App |
+| Ressourcenbegrenzung | Größen- und Zeitlimits für Antworten von Garmin, Hevy und OpenRouter, Begrenzung paralleler Hash-Berechnungen, KI-Rate-Limit | App |
 | Schutz vor DNS-Rebinding | Host-Validierung | App / Betrieb (`FORMA_ALLOWED_HOSTS`) |
 
 ## Container (SYS.1.6)
@@ -46,7 +46,7 @@ Diese Übersicht ordnet die Maßnahmen in Forma den einschlägigen Bausteinen de
 | Thema | Umsetzung |
 |---|---|
 | Sichere Entwicklung | Typisierung (mypy strict, TypeScript strict), Linting mit Sicherheitsregeln (Ruff `S`), Bandit, CodeQL (`security-extended`) |
-| Tests | Rund 500 automatisierte Tests, darunter Krypto, Auth, Normalisierung feindlicher Eingaben, Datenschutzfunktionen und Header |
+| Tests | Automatisierte Tests, darunter Krypto, Auth, Normalisierung feindlicher Eingaben, Datenschutzfunktionen und Header |
 | Abhängigkeiten | Hash-gepinnt; pip-audit, npm audit, Dependabot (pip, npm, Docker, Actions) |
 | Geheimnisse im Repo | gitleaks in der CI; `.gitignore` und `.dockerignore` schließen Daten, Schlüssel und `.env` aus |
 | CI-Härtung | Actions per Commit-SHA gepinnt, `permissions: contents: read`, `persist-credentials: false` |
@@ -56,15 +56,15 @@ Diese Übersicht ordnet die Maßnahmen in Forma den einschlägigen Bausteinen de
 | Thema | Umsetzung |
 |---|---|
 | Sicherheitsereignisse | Audit-Log in der DB: Logins, Fehlversuche, Passwortwechsel, Sitzungswiderruf, Verbindungen, Einwilligung, Export, Löschung, Aufbewahrung |
-| Datensparsamkeit | Keine Gesundheitsdaten, Tokens oder Passwörter in Logs; begrenzt auf die letzten 2000 Einträge |
+| Datensparsamkeit | Keine Gesundheitsdaten, Tokens oder Passwörter in Logs; höchstens 1 Jahr und je Klasse begrenzt (Sicherheitsereignisse 2000, Fehlversuche 500, Routine 300), damit Routine-Einträge keine Sicherheitsereignisse verdrängen |
 | Container-Logs | Rotation über `json-file` mit `max-size`/`max-file` |
 
 ## Datensicherung (CON.3) und Datenschutz (CON.2)
 
 | Thema | Umsetzung | Verantwortung |
 |---|---|---|
-| Backup | Datenvolume ist eine SQLite-Datei mit verschlüsselten Inhalten. Für externe Backups geeignet, **sofern der Schlüssel nicht im selben Backup liegt** | Betrieb |
-| Wiederherstellung | Start nur mit passendem Schlüssel, sonst klare Fehlermeldung | App |
+| Backup | SQLite-Datenbank mit verschlüsselten Inhalten. Container stoppen und das ganze Datenvolume sichern (inklusive `forma.db-wal`, falls vorhanden). Für externe Backups geeignet, **sofern der Schlüssel nicht im selben Backup liegt** | Betrieb |
+| Wiederherstellung | Datenvolume und passende `master.key` zurücklegen. Start nur mit passendem Schlüssel, sonst klare Fehlermeldung | App |
 | Datenschutz | Siehe [DATENSCHUTZ.md](DATENSCHUTZ.md) | App / Betrieb |
 
 ## Identitäts- und Berechtigungsmanagement (ORP.4)

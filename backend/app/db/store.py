@@ -9,14 +9,49 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import time
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any
 
 from ..core.crypto import DecryptionError, KeyRing
 from .database import Database
 
+log = logging.getLogger(__name__)
+
+# (table, key column, encrypted column, associated-data prefix)
+_ENCRYPTED = (
+    ("profile", "field", "value_enc", "profile"),
+    ("daily_metrics", "day", "payload_enc", "daily"),
+    ("activities", "id", "payload_enc", "activity"),
+    ("body_measurements", "id", "payload_enc", "body"),
+    ("exercise_templates", "id", "payload_enc", "template"),
+    ("coach_messages", "id", "content_enc", "coach"),
+    ("coach_briefs", "day", "content_enc", "brief"),
+)
+
 SECRET_NAMES = frozenset({"garmin_api_key", "hevy_api_key", "openrouter_api_key"})
+
+# Audit-log retention (see Store.audit).
+AUDIT_ROUTINE_EVENTS = ("sync.manual", "profile.updated", "settings.updated", "retention.purge")
+AUDIT_KEEP_ROUTINE = 300
+AUDIT_KEEP_FAILURES = 500
+AUDIT_KEEP_SECURITY = 2000
+AUDIT_KEEP_TOTAL = AUDIT_KEEP_ROUTINE + AUDIT_KEEP_FAILURES + AUDIT_KEEP_SECURITY
+AUDIT_MAX_AGE_S = 365 * 86400
+_AUDIT_ROUTINE = "event IN (SELECT value FROM json_each(?1))"
+_AUDIT_FAILURE = "(event LIKE '%\\_failed' ESCAPE '\\' OR event LIKE '%\\_rejected' ESCAPE '\\')"
+_AUDIT_CLASSES = (
+    (_AUDIT_ROUTINE, AUDIT_KEEP_ROUTINE),
+    (f"NOT {_AUDIT_ROUTINE} AND {_AUDIT_FAILURE}", AUDIT_KEEP_FAILURES),
+    (f"NOT {_AUDIT_ROUTINE} AND NOT {_AUDIT_FAILURE}", AUDIT_KEEP_SECURITY),
+)
+# Constant SQL built once from the fixed fragments above (no user input).
+_AUDIT_PRUNE = tuple(
+    (f"DELETE FROM audit_log WHERE {w} AND id NOT IN (SELECT id FROM audit_log WHERE {w} ORDER BY id DESC LIMIT ?2)", keep)  # noqa: S608  # nosec B608
+    for w, keep in _AUDIT_CLASSES
+)
 
 
 def now() -> int:
@@ -122,18 +157,40 @@ class Store:
     def delete_secret(self, name: str) -> None:
         with self.db.tx() as c:
             c.execute("DELETE FROM secrets WHERE name = ?", (name,))
+        self.db.checkpoint()
+
+    # -- reading encrypted rows ---------------------------------------------
+    def _open(self, rows: Iterable[Any], table: str, key: str, column: str, prefix: str) -> Iterator[tuple[Any, Any]]:
+        """(row, decrypted value) pairs. A damaged row is reported and skipped,
+        so it cannot take every view and the export down with it; the next sync
+        that delivers this record replaces it."""
+        for r in rows:
+            try:
+                yield r, self.keys.data.decrypt_json(r[column], f"{prefix}:{r[key]}")
+            except (DecryptionError, ValueError):
+                log.error("Unreadable record skipped: %s %s", table, r[key])
+
+    def damaged_records(self) -> list[dict[str, str]]:
+        """Every encrypted record that cannot be read (listed in the export)."""
+        out = []
+        for table, key, column, prefix in _ENCRYPTED:
+            sql = f"SELECT {key}, {column} FROM {table}"  # noqa: S608  # nosec B608 - constant names
+            rows = self.db.conn().execute(sql).fetchall()
+            readable = {r[key] for r, _ in self._open(rows, table, key, column, prefix)}
+            out += [{"table": table, "id": str(r[key])} for r in rows if r[key] not in readable]
+        return out
 
     # -- profile ---------------------------------------------------------
     def get_profile(self) -> dict[str, ProfileField]:
         rows = self.db.conn().execute("SELECT field, value_enc, source, locked, updated_at FROM profile").fetchall()
         return {
             r["field"]: ProfileField(
-                value=self.keys.data.decrypt_json(r["value_enc"], f"profile:{r['field']}"),
+                value=value,
                 source=r["source"],
                 locked=bool(r["locked"]),
                 updated_at=r["updated_at"],
             )
-            for r in rows
+            for r, value in self._open(rows, "profile", "field", "value_enc", "profile")
         }
 
     def set_profile_field(self, field: str, value: Any, source: str, locked: bool) -> None:
@@ -149,7 +206,9 @@ class Store:
 
     def delete_profile_field(self, field: str) -> None:
         with self.db.tx() as c:
-            c.execute("DELETE FROM profile WHERE field = ?", (field,))
+            removed = c.execute("DELETE FROM profile WHERE field = ?", (field,)).rowcount
+        if removed:
+            self.db.checkpoint()
 
     # -- daily metrics ---------------------------------------------------
     def upsert_daily(self, day: str, payload: dict[str, Any]) -> None:
@@ -171,7 +230,7 @@ class Store:
             )
             .fetchall()
         )
-        return {r["day"]: self.keys.data.decrypt_json(r["payload_enc"], f"daily:{r['day']}") for r in rows}
+        return {r["day"]: value for r, value in self._open(rows, "daily_metrics", "day", "payload_enc", "daily")}
 
     # -- activities ------------------------------------------------------
     def upsert_activity(self, activity_id: str, source: str, start_ts: int, payload: dict[str, Any]) -> None:
@@ -201,7 +260,7 @@ class Store:
             sql += " AND source = ?"
             params = (*params, source)
         rows = self.db.conn().execute(sql + " ORDER BY start_ts DESC", params).fetchall()
-        return [self._activity(r) for r in rows]
+        return self._activities(rows)
 
     def get_activity(self, activity_id: str) -> Activity | None:
         row = (
@@ -212,19 +271,19 @@ class Store:
             )
             .fetchone()
         )
-        return self._activity(row) if row else None
+        return next(iter(self._activities([row])), None) if row else None
 
-    def _activity(self, r: Any) -> Activity:
-        return Activity(
-            id=r["id"],
-            source=r["source"],
-            start_ts=r["start_ts"],
-            payload=self.keys.data.decrypt_json(r["payload_enc"], f"activity:{r['id']}"),
-            linked_id=r["linked_id"],
-        )
+    def _activities(self, rows: Iterable[Any]) -> list[Activity]:
+        return [
+            Activity(id=r["id"], source=r["source"], start_ts=r["start_ts"], payload=payload, linked_id=r["linked_id"])
+            for r, payload in self._open(rows, "activities", "id", "payload_enc", "activity")
+        ]
 
     # -- body measurements -----------------------------------------------
-    def upsert_body(self, measurement_id: str, day: str, source: str, payload: dict[str, Any]) -> None:
+    def upsert_body(self, measurement_id: str | None, day: str, source: str, payload: dict[str, Any]) -> None:
+        """``measurement_id`` None: the source gave none, derive a stable one from the values."""
+        if measurement_id is None:
+            measurement_id = f"{source}:{day}:h{self.keys.row_id(json.dumps([day, payload], sort_keys=True))}"
         blob = self.keys.data.encrypt_json(payload, f"body:{measurement_id}")
         with self.db.tx() as c:
             c.execute(
@@ -243,8 +302,7 @@ class Store:
             .fetchall()
         )
         result = []
-        for r in rows:
-            item = self.keys.data.decrypt_json(r["payload_enc"], f"body:{r['id']}")
+        for r, item in self._open(rows, "body_measurements", "id", "payload_enc", "body"):
             item.update(day=r["day"], source=r["source"])
             result.append(item)
         return result
@@ -262,7 +320,7 @@ class Store:
 
     def get_templates(self) -> dict[str, dict[str, Any]]:
         rows = self.db.conn().execute("SELECT id, payload_enc FROM exercise_templates").fetchall()
-        return {r["id"]: self.keys.data.decrypt_json(r["payload_enc"], f"template:{r['id']}") for r in rows}
+        return {r["id"]: value for r, value in self._open(rows, "exercise_templates", "id", "payload_enc", "template")}
 
     # -- coach -----------------------------------------------------------
     def add_coach_message(self, role: str, content: str) -> int:
@@ -273,7 +331,7 @@ class Store:
                 (role, b"", ts),
             )
             msg_id = int(cur.lastrowid or 0)
-            blob = self.keys.data.encrypt_str(content, f"coach:{msg_id}")
+            blob = self.keys.data.encrypt_json(content, f"coach:{msg_id}")
             c.execute("UPDATE coach_messages SET content_enc = ? WHERE id = ?", (blob, msg_id))
         return msg_id
 
@@ -290,15 +348,16 @@ class Store:
             {
                 "id": r["id"],
                 "role": r["role"],
-                "content": self.keys.data.decrypt_str(r["content_enc"], f"coach:{r['id']}"),
+                "content": content,
                 "created_at": r["created_at"],
             }
-            for r in reversed(rows)
+            for r, content in self._open(reversed(rows), "coach_messages", "id", "content_enc", "coach")
         ]
 
     def clear_coach_messages(self) -> None:
         with self.db.tx() as c:
             c.execute("DELETE FROM coach_messages")
+        self.db.checkpoint()
 
     def set_brief(self, day: str, content: dict[str, Any], model: str) -> None:
         blob = self.keys.data.encrypt_json(content, f"brief:{day}")
@@ -311,25 +370,21 @@ class Store:
             )
 
     def get_brief(self, day: str) -> dict[str, Any] | None:
-        row = self.db.conn().execute("SELECT content_enc, model, created_at FROM coach_briefs WHERE day = ?", (day,)).fetchone()
-        if row is None:
-            return None
-        return {
-            "content": self.keys.data.decrypt_json(row["content_enc"], f"brief:{day}"),
-            "model": row["model"],
-            "created_at": row["created_at"],
-        }
+        row = self.db.conn().execute("SELECT day, content_enc, model, created_at FROM coach_briefs WHERE day = ?", (day,)).fetchone()
+        for r, content in self._open([row] if row else [], "coach_briefs", "day", "content_enc", "brief"):
+            return {"content": content, "model": r["model"], "created_at": r["created_at"]}
+        return None
 
     def get_all_briefs(self) -> list[dict[str, Any]]:
         rows = self.db.conn().execute("SELECT day, content_enc, model, created_at FROM coach_briefs ORDER BY day").fetchall()
         return [
             {
                 "day": r["day"],
-                "content": self.keys.data.decrypt_json(r["content_enc"], f"brief:{r['day']}"),
+                "content": content,
                 "model": r["model"],
                 "created_at": r["created_at"],
             }
-            for r in rows
+            for r, content in self._open(rows, "coach_briefs", "day", "content_enc", "brief")
         ]
 
     # -- sync state ------------------------------------------------------
@@ -377,8 +432,14 @@ class Store:
                 "INSERT INTO audit_log(ts, event, detail) VALUES(?, ?, ?)",
                 (now(), event[:64], detail[:256]),
             )
-            # Keep the log bounded (storage limitation, Art. 5(1)(e) GDPR).
-            c.execute("DELETE FROM audit_log WHERE id NOT IN (SELECT id FROM audit_log ORDER BY id DESC LIMIT 2000)")
+            # Keep the log bounded (storage limitation, Art. 5(1)(e) GDPR), per class:
+            # routine events and failed attempts have their own caps, so neither
+            # can push security events (logins, connections, consent, export,
+            # erasure) out of the log.
+            routine = json.dumps(AUDIT_ROUTINE_EVENTS)
+            for sql, keep in _AUDIT_PRUNE:
+                c.execute(sql, (routine, keep))
+            c.execute("DELETE FROM audit_log WHERE ts < ?", (now() - AUDIT_MAX_AGE_S,))
 
     def get_audit(self, limit: int = 200) -> list[dict[str, Any]]:
         rows = self.db.conn().execute("SELECT ts, event, detail FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
@@ -392,6 +453,8 @@ class Store:
             n += c.execute("DELETE FROM body_measurements WHERE day < ?", (day,)).rowcount
             n += c.execute("DELETE FROM coach_briefs WHERE day < ?", (day,)).rowcount
             n += c.execute("DELETE FROM coach_messages WHERE created_at < ?", (ts,)).rowcount
+        if n:
+            self.db.checkpoint()
         return n
 
     def erase_health_data(self, profile_fields: tuple[str, ...] = ()) -> None:
@@ -426,9 +489,11 @@ class Store:
                 "secrets",
                 "settings",
                 "sessions",
+                "trusted_devices",
                 "app_user",
                 "meta",
                 "audit_log",
             ):
                 c.execute(f"DELETE FROM {table}")  # noqa: S608  # nosec B608 - constant table names
+            c.execute("DELETE FROM sqlite_sequence")  # counters would tell how much there was
         self.db.vacuum()
