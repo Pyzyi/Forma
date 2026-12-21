@@ -236,6 +236,9 @@ def normalize_weighins(d: dict[str, Any] | None) -> list[tuple[str, str, dict[st
 
 
 class GarminSession(Protocol):
+    # Calls that failed and were skipped (a day fetched meanwhile may be incomplete).
+    failed_calls: int
+
     def export_tokens(self) -> str: ...
     def profile(self) -> dict[str, Any]: ...
     def day(self, day: str, extended: bool) -> dict[str, Any]: ...
@@ -267,6 +270,7 @@ class _LiveSession:
         from garminconnect import Garmin
 
         self._api = Garmin()
+        self.failed_calls = 0
         try:
             self._api.login(tokenstore=tokens)
         except Exception as exc:  # library raises several unrelated types
@@ -281,6 +285,7 @@ class _LiveSession:
             if err.auth or err.rate_limited:
                 raise err from exc
             log.info("Garmin call %s failed: %s", getattr(fn, "__name__", "?"), type(exc).__name__)
+            self.failed_calls += 1
             return None
 
     def export_tokens(self) -> str:

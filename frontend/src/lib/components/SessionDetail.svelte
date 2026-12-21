@@ -71,7 +71,7 @@
                     <td><span class="set-badge">{SET_LABEL[s.type ?? ""] ?? j + 1 - ex.sets.slice(0, j).filter((x) => x.type === "warmup").length}</span></td>
                     <td class="num">{s.weight_kg !== undefined ? `${n(s.weight_kg, s.weight_kg % 1 ? 1 : 0)} kg` : s.duration_s ? duration(s.duration_s) : "–"}</td>
                     <td class="num">{s.reps ?? (s.distance_m ? `${s.distance_m} m` : "–")}</td>
-                    <td class="num">{s.rpe ?? "–"}</td>
+                    <td class="num">{s.rpe !== undefined && s.rpe !== null ? n(s.rpe, s.rpe % 1 ? 1 : 0) : "–"}</td>
                   </tr>
                 {/each}
               </tbody>

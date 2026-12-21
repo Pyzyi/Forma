@@ -28,6 +28,7 @@ class FieldSpec:
     hi: float = 0
     choices: tuple[str, ...] = ()
     max_len: int = 0
+    digits: int = 1  # decimal places kept for "number" fields
 
 
 GOALS = ("muscle", "strength", "fat_loss", "endurance", "health", "performance", "mobility")
@@ -52,7 +53,7 @@ FIELDS: dict[str, FieldSpec] = {
     "equipment": FieldSpec("choice", choices=("gym", "home_full", "home_basic", "bodyweight")),
     "limitations": FieldSpec("text", max_len=500),
     "share_limitations_with_ai": FieldSpec("bool"),
-    "sleep_goal_h": FieldSpec("number", lo=5, hi=11),
+    "sleep_goal_h": FieldSpec("number", lo=5, hi=11, digits=2),
     "target_weight_kg": FieldSpec("number", lo=30, hi=300),
     "coach_tone": FieldSpec("choice", choices=("direct", "supportive", "analytical")),
 }
@@ -85,7 +86,7 @@ def validate_value(field: str, value: Any) -> Any:
             raise ProfileValidationError(f"{field}: Zahl erwartet")
         if not spec.lo <= value <= spec.hi:
             raise ProfileValidationError(f"{field}: Wert außerhalb von {spec.lo:g}–{spec.hi:g}")
-        return int(value) if spec.kind == "int" else round(float(value), 1)
+        return int(value) if spec.kind == "int" else round(float(value), spec.digits)
     if spec.kind == "date":
         if not isinstance(value, str):
             raise ProfileValidationError(f"{field}: Datum erwartet")
@@ -170,7 +171,9 @@ class ProfileService:
             if latest_body and field in ("weight_kg", "body_fat_percent"):
                 key = "weight_kg" if field == "weight_kg" else "fat_percent"
                 if latest_body.get(key) is not None:
-                    synced_value, synced_source = latest_body[key], latest_body.get("source", "garmin")
+                    source_key = "source" if field == "weight_kg" else "fat_source"
+                    synced_value = latest_body[key]
+                    synced_source = latest_body.get(source_key) or latest_body.get("source", "garmin")
             if manual is not None:
                 out[field] = {
                     "value": manual.value,

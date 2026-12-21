@@ -47,8 +47,12 @@
     let lo = zeroBased || kind === "bar" ? 0 : Math.min(...pool);
     let hi = Math.max(...pool);
     if (lo === hi) {
-      lo -= 1;
-      hi += 1;
+      // Flat series: zero-based charts keep 0 at the bottom (all zeros → 0…1).
+      if (lo === 0 || zeroBased || kind === "bar") hi = Math.max(hi, 0) + (hi > 0 ? hi * 0.25 : 1);
+      else {
+        lo -= 1;
+        hi += 1;
+      }
     }
     const span = hi - lo;
     const rawStep = span / 3;
@@ -156,7 +160,7 @@
 
       {#if kind === "bar"}
         {#each values as v, i (i)}
-          {#if typeof v === "number"}
+          {#if typeof v === "number" && v > yLo}
             <rect
               x={x(i) - barW / 2}
               y={y(Math.max(v, yLo))}

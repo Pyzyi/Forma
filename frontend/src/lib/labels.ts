@@ -92,7 +92,7 @@ export const MUSCLES: Record<string, string> = {
 export const SOURCE_LABEL: Record<string, string> = { garmin: "Garmin", hevy: "Hevy", manual: "Manuell" };
 
 export const LOAD_STATE: Record<string, { label: string; color: string; hint: string }> = {
-  unknown: { label: "Zu wenig Daten", color: "var(--text-3)", hint: "Mindestens 4 Wochen Aktivitäten nötig." },
+  unknown: { label: "Zu wenig Daten", color: "var(--text-3)", hint: "Mindestens 2 Wochen Daten nötig." },
   detraining: { label: "Unterfordert", color: "var(--c-hrv)", hint: "Belastung deutlich unter deinem Durchschnitt." },
   optimal: { label: "Optimal", color: "var(--c-good)", hint: "Belastung im produktiven Bereich." },
   high: { label: "Erhöht", color: "var(--c-fair)", hint: "Mehr Belastung als gewohnt – Erholung im Blick behalten." },

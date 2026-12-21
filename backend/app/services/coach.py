@@ -15,9 +15,10 @@ The exact payload can be previewed by the user before anything is sent.
 from __future__ import annotations
 
 import json
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
+from ..core.dates import day_start, local_day
 from ..db.store import Store
 from ..integrations.base import IntegrationError, as_list, text
 from ..integrations.openrouter import Privacy
@@ -146,14 +147,13 @@ class CoachService:
     def _recent_sessions(self, today: date) -> list[str]:
         start = today - timedelta(days=13)
         acts = self.store.get_activities(
-            int(datetime(start.year, start.month, start.day, tzinfo=UTC).timestamp()),
-            int(datetime(today.year, today.month, today.day, tzinfo=UTC).timestamp()) + 86400,
+            day_start(start),
+            day_start(today + timedelta(days=1)),
         )
         out = []
-        for a in acts[:12]:
-            if a.source == "garmin" and a.linked_id:
-                continue
-            d = datetime.fromtimestamp(a.start_ts, UTC).date().isoformat()
+        # Linked Garmin entries duplicate a Hevy workout – drop them before limiting.
+        for a in [x for x in acts if not (x.source == "garmin" and x.linked_id)][:12]:
+            d = local_day(a.start_ts).isoformat()
             if a.source == "hevy":
                 m = workout_metrics(a.payload)
                 ex_parts = []

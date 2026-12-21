@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import statistics
 from collections import defaultdict
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Any
 
+from ..core.dates import day_start, local_day
 from ..db.store import Activity, Store
 from ..integrations.garmin import STRENGTH_TYPES
 
@@ -97,8 +98,12 @@ def e1rm(weight: float | None, reps: int | None) -> float | None:
     return round(weight * (1 + reps / 30) if reps > 1 else weight, 1)
 
 
+CHRONIC_DAYS = 28
+MIN_LOAD_HISTORY_DAYS = 14
+
+
 def _day_of(ts: int) -> str:
-    return datetime.fromtimestamp(ts, UTC).date().isoformat()
+    return local_day(ts).isoformat()
 
 
 def workout_metrics(payload: dict[str, Any]) -> dict[str, Any]:
@@ -135,7 +140,9 @@ class Analytics:
         latest = dict(weighted[-1])
         fat = [r for r in rows if r.get("fat_percent") is not None]
         if fat and latest.get("fat_percent") is None:
+            # Body fat from an older measurement keeps that measurement's source.
             latest["fat_percent"] = fat[-1]["fat_percent"]
+            latest["fat_source"] = fat[-1].get("source")
         return latest
 
     def _sleep_goal(self) -> float:
@@ -167,13 +174,18 @@ class Analytics:
 
     @staticmethod
     def _ts(d: date) -> int:
-        return int(datetime(d.year, d.month, d.day, tzinfo=UTC).timestamp())
+        return day_start(d)
 
     def load_summary(self, end: date) -> dict[str, Any]:
-        load = self._load_by_day(end - timedelta(days=27), end)
+        start = end - timedelta(days=CHRONIC_DAYS - 1)
+        load = self._load_by_day(start, end)
         acute = sum(v for k, v in load.items() if k > (end - timedelta(days=7)).isoformat())
-        chronic = sum(load.values()) / 4
-        ratio = round(acute / chronic, 2) if chronic > 0 else None
+        # Chronic load = weekly average over the days actually covered by data, so a
+        # short history (new watch, after an erase) does not inflate the ratio.
+        seen = [*self._daily(start, end), *load]
+        covered = (end - date.fromisoformat(min(seen))).days + 1 if seen else 0
+        chronic = sum(load.values()) * 7 / covered if covered else 0.0
+        ratio = round(acute / chronic, 2) if chronic > 0 and covered >= MIN_LOAD_HISTORY_DAYS else None
         if ratio is None:
             state = "unknown"
         elif ratio < 0.8:
@@ -356,12 +368,11 @@ class Analytics:
 
     def strength_stats(self, weeks: int) -> dict[str, Any]:
         end = date.today()
-        start = end - timedelta(days=7 * weeks - 1)
+        # Exactly ``weeks`` calendar weeks (Mon–Sun), the current one included.
+        start = end - timedelta(days=end.weekday() + 7 * (weeks - 1))
         acts = self.store.get_activities(self._ts(start), self._ts(end + timedelta(days=1)), "hevy")
         templates = self.store.get_templates()
-        monday = start - timedelta(days=start.weekday())
-        week_keys = [(monday + timedelta(days=7 * i)).isoformat() for i in range(weeks + 1)]
-        week_keys = [w for w in week_keys if w <= end.isoformat()]
+        week_keys = [(start + timedelta(days=7 * i)).isoformat() for i in range(weeks)]
         tonnage: dict[str, float] = {w: 0.0 for w in week_keys}
         sessions_per_week: dict[str, int] = {w: 0 for w in week_keys}
         muscle_sets: dict[str, float] = defaultdict(float)
@@ -369,7 +380,7 @@ class Analytics:
         frequency: dict[str, int] = defaultdict(int)
         last7 = end - timedelta(days=6)
         for a in acts:
-            d = datetime.fromtimestamp(a.start_ts, UTC).date()
+            d = local_day(a.start_ts)
             wk = (d - timedelta(days=d.weekday())).isoformat()
             m = workout_metrics(a.payload)
             if wk in tonnage:

@@ -20,18 +20,27 @@
 
   const fail = (e: unknown) => (error = e instanceof ApiError ? e.message : "Daten konnten nicht geladen werden.");
 
+  // A sequence number per request: only the newest answer is applied, so a slow
+  // response for an old range cannot overwrite the current one.
+  let seq = 0;
+
   $effect(() => {
     void app.dataVersion;
     const days = range;
+    const id = ++seq;
     sessions = null;
+    error = null;
     get<{ sessions: Session[] }>(`/api/training/sessions?days=${days}`)
-      .then((r) => (sessions = [...r.sessions].sort((a, b) => b.start_ts - a.start_ts)))
-      .catch(fail);
+      .then((r) => {
+        if (id === seq) sessions = [...r.sessions].sort((a, b) => b.start_ts - a.start_ts);
+      })
+      .catch((e) => id === seq && fail(e));
   });
 
   $effect(() => {
     void app.dataVersion;
     if (tab !== "strength") return;
+    error = null;
     get<Strength>("/api/training/strength?weeks=12").then((r) => (strength = r), fail);
   });
 

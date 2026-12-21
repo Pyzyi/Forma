@@ -59,6 +59,8 @@ def _workout_start(d: date) -> int:
 
 
 class FakeGarminSession:
+    failed_calls = 0
+
     def export_tokens(self) -> str:
         return DEMO_TOKENS
 

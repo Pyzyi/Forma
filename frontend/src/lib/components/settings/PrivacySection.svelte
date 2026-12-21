@@ -157,7 +157,7 @@
 </PasswordPrompt>
 
 <PasswordPrompt bind:open={eraseHealthOpen} title="Gesundheitsdaten löschen?" action="Endgültig löschen" danger confirmWord="LÖSCHEN" onconfirm={eraseHealth}>
-  Alle synchronisierten Daten und der Coach-Verlauf werden dauerhaft gelöscht. Bei der nächsten Synchronisation werden Daten innerhalb der Aufbewahrungsfrist erneut geladen.
+  Alle synchronisierten Messwerte und Trainings, der Coach-Verlauf sowie gesundheitsbezogene Profilangaben (Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Einschränkungen) werden dauerhaft gelöscht. Konto, Verbindungen und Präferenzen bleiben. Bei der nächsten Synchronisation lädt Forma die Garmin-Daten der letzten Wochen (Erstabgleich-Zeitraum) und alle Hevy-Workouts erneut.
 </PasswordPrompt>
 
 <PasswordPrompt bind:open={eraseAllOpen} title="Instanz zurücksetzen?" action="Alles löschen" danger confirmWord="LÖSCHEN" onconfirm={eraseAll}>

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
+from ..core.dates import local_day
 from ..db.store import Store, now
 from ..integrations import Integrations
 from ..integrations.base import IntegrationError
@@ -57,7 +58,10 @@ def link_sessions(garmin: list[tuple[str, int, int, str]], hevy: list[tuple[str,
                 continue
             ov = _overlap(hs, he, gs, ge)
             shorter = max(1, min(he - hs, ge - gs))
-            if ov >= 0.5 * shorter or abs(hs - gs) <= LINK_START_TOLERANCE_S:
+            # Clock skew between watch and phone: start *and* end close together.
+            # Start alone is not enough – a short Hevy log next to a separate HIIT would match.
+            skewed = abs(hs - gs) <= LINK_START_TOLERANCE_S and abs(he - ge) <= LINK_START_TOLERANCE_S
+            if ov >= 0.5 * shorter or skewed:
                 candidates.append((ov, hid, gid))
     links: dict[str, str] = {}
     used: set[str] = set()
@@ -144,7 +148,7 @@ class SyncEngine:
         today = date.today()
         target_oldest = today - timedelta(days=self.backfill_days - 1)
         state = self.store.get_sync_state("garmin")
-        last_ok = datetime.fromtimestamp(state["last_success"], UTC).date() if state["last_success"] else None
+        last_ok = local_day(state["last_success"]) if state["last_success"] else None
         cursor = date.fromisoformat(state["cursor"]) if state["cursor"] else None
 
         recent_from = today - timedelta(days=RECENT_REFRESH_DAYS)
@@ -156,17 +160,31 @@ class SyncEngine:
             start = min(cursor or recent_from, recent_from) - timedelta(days=1)
             days += [start - timedelta(days=i) for i in range((start - target_oldest).days + 1)]
 
+        # Days that were incomplete last time (a Garmin call failed) are fetched again.
+        retry = {date.fromisoformat(x) for x in (self.store.get_sync_state("garmin_retry")["cursor"] or "").split(",") if x}
+        retry = {d for d in retry if target_oldest <= d <= today}
+        days += sorted(retry - set(days), reverse=True)
+
         total = max(1, len(days))
         for i, d in enumerate(days):
             iso = d.isoformat()
+            failed_before = session.failed_calls
             payload = session.day(iso, extended=(today - d).days < EXTENDED_DAYS)
+            if session.failed_calls > failed_before:
+                retry.add(d)
+            else:
+                retry.discard(d)
             if payload:
-                self.store.upsert_daily(iso, payload)
+                # Merge: a partial response must not wipe values fetched earlier.
+                existing = self.store.get_daily_range(iso, iso).get(iso) or {}
+                self.store.upsert_daily(iso, {**existing, **payload})
             if cursor is None or d < cursor:
                 cursor = d
                 self.store.update_sync_state("garmin", cursor=iso)
             self.status.progress = 0.8 * (i + 1) / total
             self.status.message = f"Garmin: {i + 1}/{total} Tage"
+            if i % 10 == 9 or i == total - 1:  # persist progress of the retry list
+                self.store.update_sync_state("garmin_retry", cursor=",".join(sorted(x.isoformat() for x in retry)[-90:]))
 
         span_start = min(days).isoformat() if days else today.isoformat()
         for aid, start_ts, payload in session.activities(span_start, today.isoformat()):
@@ -201,12 +219,25 @@ class SyncEngine:
                 updated = [u for u in updated if u[0] not in gone]
             else:
                 updated = list(client.workouts())
+                self._drop_missing_hevy(updated)
             for wid, start_ts, payload in updated:
                 self.store.upsert_activity(wid, "hevy", start_ts, payload)
             for mid, day, payload in client.body_measurements():
                 self.store.upsert_body(mid, day, "hevy", payload)
         self.store.update_sync_state("hevy", cursor=started)
         self.status.progress = max(self.status.progress, 0.95)
+
+    def _drop_missing_hevy(self, fetched: list[tuple[str, int, dict[str, Any]]]) -> None:
+        """After a full fetch, remove stored Hevy workouts that no longer exist there
+        (deleted while disconnected). Only the span the fetch covered is compared,
+        so older workouts beyond a page limit are left alone."""
+        if not fetched:
+            return
+        ids = {wid for wid, _, _ in fetched}
+        oldest = min(ts for _, ts, _ in fetched)
+        for a in self.store.get_activities(oldest, now() + 86400, "hevy"):
+            if a.id not in ids:
+                self.store.delete_activity(a.id)
 
     def _relink(self) -> None:
         since = now() - (self.backfill_days + 30) * 86400

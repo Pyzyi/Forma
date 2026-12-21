@@ -205,3 +205,8 @@ def test_erased_ciphertext_does_not_linger_in_wal(store: Store, erase: str) -> N
     store.db.vacuum()
     raw = b"".join(p.read_bytes() for p in store.db.path.parent.glob(store.db.path.name + "*"))
     assert blob[:40] not in raw
+
+
+def test_manual_sync_without_sources_explains_why(client: TestClient, auth: dict[str, str]) -> None:
+    r = client.post("/api/sync", headers=auth)
+    assert r.status_code == 409 and "Datenquelle" in r.json()["detail"]

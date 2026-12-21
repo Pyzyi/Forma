@@ -6,17 +6,18 @@ export function n(v: number | null | undefined, digits = 0): string {
   return digits === 0 ? nf0.format(v) : digits === 1 ? nf1.format(v) : v.toFixed(digits).replace(".", ",");
 }
 
-export function duration(seconds: number | null | undefined): string {
-  if (!seconds) return "–";
-  const h = Math.floor(seconds / 3600);
-  const m = Math.round((seconds % 3600) / 60);
-  if (h === 0) return `${m} min`;
-  return `${h} h ${String(m).padStart(2, "0")} min`;
-}
-
+/** Splits seconds into whole hours and minutes, rounding first (3599 s → 1 h 0 min, never "60 min"). */
 export function hm(seconds: number | null | undefined): { h: number; m: number } | null {
   if (!seconds) return null;
-  return { h: Math.floor(seconds / 3600), m: Math.round((seconds % 3600) / 60) };
+  const total = Math.round(seconds / 60);
+  return { h: Math.floor(total / 60), m: total % 60 };
+}
+
+export function duration(seconds: number | null | undefined): string {
+  const t = hm(seconds);
+  if (!t) return "–";
+  if (t.h === 0) return `${t.m} min`;
+  return `${t.h} h ${String(t.m).padStart(2, "0")} min`;
 }
 
 export function km(meters: number | null | undefined): string {
@@ -26,10 +27,8 @@ export function km(meters: number | null | undefined): string {
 
 export function pace(mps: number | null | undefined): string {
   if (!mps || mps <= 0) return "–";
-  const secPerKm = 1000 / mps;
-  const m = Math.floor(secPerKm / 60);
-  const s = Math.round(secPerKm % 60);
-  return `${m}:${String(s).padStart(2, "0")} /km`;
+  const secPerKm = Math.round(1000 / mps);
+  return `${Math.floor(secPerKm / 60)}:${String(secPerKm % 60).padStart(2, "0")} /km`;
 }
 
 const dayFmt = new Intl.DateTimeFormat("de-DE", { weekday: "long", day: "numeric", month: "long" });
@@ -42,9 +41,10 @@ export const shortDate = (iso: string) => shortFmt.format(new Date(iso + "T12:00
 export const tsDate = (ts: number) => weekdayFmt.format(new Date(ts * 1000));
 export const tsTime = (ts: number) => timeFmt.format(new Date(ts * 1000));
 
-export function relative(ts: number | null | undefined): string {
+/** Human-readable age of a timestamp. Pass ``nowMs`` from a ticking state to keep the label fresh. */
+export function relative(ts: number | null | undefined, nowMs: number = Date.now()): string {
   if (!ts) return "nie";
-  const diff = Date.now() / 1000 - ts;
+  const diff = nowMs / 1000 - ts;
   if (diff < 60) return "gerade eben";
   if (diff < 3600) return `vor ${Math.floor(diff / 60)} Min.`;
   if (diff < 86400) return `vor ${Math.floor(diff / 3600)} Std.`;

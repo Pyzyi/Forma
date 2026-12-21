@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { ApiError, get, post, put } from "../lib/api";
   import { app } from "../lib/app.svelte";
+  import { n } from "../lib/format";
   import { EQUIPMENT, FIELD_LABELS, GOALS, LEVELS, SEX, SPORTS, TONES } from "../lib/labels";
   import type { AiModel, Connections, ProfileView } from "../lib/types";
   import Icon from "../lib/components/Icon.svelte";
@@ -333,7 +334,7 @@
                   <p class="val num">
                     {#if f === "sex"}{SEX[profile.fields[f].value as string] ?? "–"}
                     {:else if f === "birth_date"}{new Date(String(profile.fields[f].value) + "T12:00:00").toLocaleDateString("de-DE")}
-                    {:else}{profile.fields[f].value}
+                    {:else}{typeof profile.fields[f].value === "number" ? n(profile.fields[f].value as number, (profile.fields[f].value as number) % 1 ? 1 : 0) : profile.fields[f].value}
                       {f === "height_cm" ? "cm" : f === "weight_kg" ? "kg" : f === "body_fat_percent" ? "%" : "bpm"}{/if}
                   </p>
                 </div>

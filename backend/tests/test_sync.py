@@ -22,6 +22,8 @@ def ts(d: date, hour: int = 17, minute: int = 0) -> int:
 class FakeSession:
     def __init__(self, fail_on: set[str] | None = None, activities: list[Any] | None = None) -> None:
         self.fail_on = fail_on or set()
+        self.partial_on: set[str] = set()  # days where one Garmin call fails silently
+        self.failed_calls = 0
         self.days: list[str] = []
         self.activity_spans: list[tuple[str, str]] = []
         self._activities = activities or []
@@ -36,6 +38,9 @@ class FakeSession:
         if day in self.fail_on:
             raise IntegrationError("rate limited", rate_limited=True)
         self.days.append(day)
+        if day in self.partial_on:
+            self.failed_calls += 1
+            return {"sleep": {"total_s": 25_000}}
         return {"resting_hr": 50, "steps": 1000}
 
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]:
@@ -317,11 +322,16 @@ def test_link_ignores_cardio() -> None:
 
 
 def test_link_by_start_tolerance_without_overlap() -> None:
-    hevy_start = 10_000
-    garmin = [("g1", hevy_start + LINK_START_TOLERANCE_S - 1, hevy_start + LINK_START_TOLERANCE_S + 60, "strength_training")]
-    assert link_sessions(garmin, [("h1", hevy_start, hevy_start + 10)]) == {"h1": "g1"}
-    garmin = [("g1", hevy_start + LINK_START_TOLERANCE_S + 120, hevy_start + LINK_START_TOLERANCE_S + 200, "strength_training")]
-    assert link_sessions(garmin, [("h1", hevy_start, hevy_start + 10)]) == {}
+    # Clock skew: start and end each within the tolerance, no overlap needed.
+    h0 = 10_000
+    tol = LINK_START_TOLERANCE_S
+    garmin = [("g1", h0 + 300, h0 + 900, "strength_training")]
+    assert link_sessions(garmin, [("h1", h0, h0 + 200)]) == {"h1": "g1"}
+    # Start close but the end far apart: separate sessions.
+    garmin = [("g1", h0 + tol - 1, h0 + tol + 60, "strength_training")]
+    assert link_sessions(garmin, [("h1", h0, h0 + 10)]) == {}
+    garmin = [("g1", h0 + tol + 120, h0 + tol + 200, "strength_training")]
+    assert link_sessions(garmin, [("h1", h0, h0 + 10)]) == {}
 
 
 def test_link_is_one_to_one_largest_overlap_wins() -> None:
@@ -365,3 +375,52 @@ def test_retention_ignores_invalid_or_disabled(store: Store, integ: FakeIntegrat
     store.upsert_daily((TODAY - timedelta(days=5)).isoformat(), {"steps": 1})
     engine(store, integ).run()
     assert len(store.get_daily_range("1900-01-01", "2999-01-01")) == 1
+
+
+# -- incomplete days, merging, Hevy reconciliation ---------------------------------------
+
+
+def test_incomplete_day_is_retried_and_merged(store: Store, integ: FakeIntegrations) -> None:
+    store.set_secret("garmin_tokens", "{}")
+    sync = engine(store, integ)
+    assert sync.run()  # complete history
+    yesterday = days_back(1)[0]
+    old = days_back(8)[0]
+
+    session = FakeSession()
+    session.partial_on = {yesterday, old}  # one Garmin call fails silently on these days
+    integ.garmin.current = session
+    assert sync.run()
+    # The partial answer was merged, not written over the complete day.
+    day = store.get_daily_range(yesterday, yesterday)[yesterday]
+    assert day["steps"] == 1000 and day["sleep"]["total_s"] == 25_000
+    assert set(store.get_sync_state("garmin_retry")["cursor"].split(",")) >= {yesterday}
+
+    # Next run fetches the incomplete days again even though the cursor passed them.
+    integ.garmin.current = FakeSession()
+    assert sync.run()
+    assert yesterday in integ.garmin.current.days
+    assert store.get_sync_state("garmin_retry")["cursor"] == ""
+
+
+def test_full_hevy_fetch_drops_workouts_deleted_meanwhile(store: Store, integ: FakeIntegrations) -> None:
+    now_ts = int(datetime.now(UTC).timestamp())
+    store.set_secret("hevy_api_key", "k")
+    store.upsert_activity("gone", "hevy", now_ts - 3 * 86400, {"title": "x"})
+    store.upsert_activity("ancient", "hevy", now_ts - 400 * 86400, {"title": "y"})  # outside the fetched span
+    integ.hevy_client.workouts_list = [
+        ("kept", now_ts - 86400, {"title": "a"}),
+        ("older", now_ts - 30 * 86400, {"title": "b"}),
+    ]
+    assert engine(store, integ).run()
+    ids = {a.id for a in store.get_activities(0, now_ts + 86400, "hevy")}
+    assert ids == {"kept", "older", "ancient"}
+
+
+def test_short_hevy_log_is_not_linked_to_a_separate_hiit() -> None:
+    t = 1_800_000_000
+    garmin = [("g", t + 15 * 60, t + 45 * 60, "hiit")]
+    hevy = [("h", t, t + 10 * 60)]  # 10-minute log, over before the HIIT starts
+    assert link_sessions(garmin, hevy) == {}
+    # Same session with a few minutes of clock skew still links.
+    assert link_sessions([("g", t + 5 * 60, t + 65 * 60, "strength_training")], [("h", t, t + 60 * 60)]) == {"h": "g"}

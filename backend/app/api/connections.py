@@ -115,6 +115,7 @@ async def garmin_mfa(body: GarminMfa, ctx: Ctx, _: AuthSession) -> dict[str, Any
 def disconnect_garmin(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
     ctx.store.delete_secret("garmin_tokens")
     ctx.store.reset_sync_state("garmin")
+    ctx.store.reset_sync_state("garmin_retry")
     ctx.store.audit("connection.garmin_disconnected")
     return {"ok": True}
 
@@ -135,6 +136,7 @@ async def connect_hevy(body: ApiKey, ctx: Ctx, _: AuthSession) -> dict[str, bool
         raise _integration_error(exc) from exc
     ctx.store.set_secret("hevy_api_key", key)
     ctx.store.reset_sync_state("hevy")
+    ctx.store.reset_sync_state("hevy_templates")
     ctx.store.audit("connection.hevy_connected")
     return {"ok": True}
 
@@ -143,6 +145,7 @@ async def connect_hevy(body: ApiKey, ctx: Ctx, _: AuthSession) -> dict[str, bool
 def disconnect_hevy(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
     ctx.store.delete_secret("hevy_api_key")
     ctx.store.reset_sync_state("hevy")
+    ctx.store.reset_sync_state("hevy_templates")
     ctx.store.audit("connection.hevy_disconnected")
     return {"ok": True}
 

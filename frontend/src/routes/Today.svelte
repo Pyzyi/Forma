@@ -106,7 +106,10 @@
       {#if app.sync?.running}
         <div class="bar"><span style:width={`${Math.round((app.sync.progress || 0.02) * 100)}%`}></span></div>
       {:else}
-        <button class="btn btn-primary" onclick={() => app.startSync()}>Jetzt synchronisieren</button>
+        <div class="empty-actions">
+          <button class="btn btn-primary" onclick={() => app.startSync()}>Jetzt synchronisieren</button>
+          <a class="btn btn-ghost" href="/settings?tab=connections" {@attach link}>Verbindungen verwalten</a>
+        </div>
       {/if}
     </div>
   {:else}
@@ -209,7 +212,8 @@
           <span class="bb-range" style:left={`${data.body_battery.low ?? 0}%`} style:width={`${Math.max(0, (data.body_battery.high ?? 0) - (data.body_battery.low ?? 0))}%`}></span>
           {#if data.body_battery.latest !== null && data.body_battery.latest !== undefined}<span class="bb-now" style:left={`${data.body_battery.latest}%`}></span>{/if}
         </div>
-        <p class="tiny faint">Hoch {data.body_battery.high ?? "–"} · Tief {data.body_battery.low ?? "–"} · +{data.body_battery.charged ?? 0} / −{data.body_battery.drained ?? 0}</p>
+        <p class="tiny faint">Hoch {data.body_battery.high ?? "–"} · Tief {data.body_battery.low ?? "–"} {#if data.body_battery.charged != null || data.body_battery.drained != null}
+            · +{data.body_battery.charged ?? "–"} / −{data.body_battery.drained ?? "–"}{/if}</p>
       </section>
     </div>
 
@@ -565,6 +569,12 @@
   }
   .sessions .card-head {
     margin-bottom: 6px;
+  }
+  .empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
   }
   .empty-state {
     display: flex;

@@ -26,6 +26,13 @@
   ] as const;
 
   let bootError = $state<string | null>(null);
+
+  // Ticks once a minute so relative labels ("vor 5 Min.") stay current.
+  let clock = $state(Date.now());
+  $effect(() => {
+    const timer = setInterval(() => (clock = Date.now()), 60_000);
+    return () => clearInterval(timer);
+  });
   const ready = $derived(app.auth?.authenticated && app.auth?.onboarding_complete);
 
   async function bootstrapSession() {
@@ -90,7 +97,7 @@
             <span class="grow">{app.sync.message || "Synchronisiere…"}</span>
           {:else}
             <Icon name="refresh" size={15} />
-            <span class="grow">Sync {relative(app.sync?.finished_at)}</span>
+            <span class="grow">Sync {relative(app.sync?.finished_at, clock)}</span>
           {/if}
         </button>
         {#if app.auth.demo}<span class="pill demo">Demo-Modus</span>{/if}

@@ -122,11 +122,26 @@ def test_load_summary_states(store: Store) -> None:
 
 def test_load_summary_spike_and_detraining(store: Store) -> None:
     a = Analytics(store)
+    for i in range(28):  # four weeks of watch data without training
+        store.upsert_daily((TODAY - timedelta(days=i)).isoformat(), {"steps": 5000})
     store.upsert_activity("garmin:spike", "garmin", _ts(TODAY), {"type": "running", "training_load": 500})
     assert a.load_summary(TODAY)["state"] == "very_high"  # everything in the acute week -> ratio 4
     store.delete_activity("garmin:spike")
     store.upsert_activity("garmin:old", "garmin", _ts(TODAY - timedelta(days=20)), {"type": "running", "training_load": 500})
     assert a.load_summary(TODAY)["state"] == "detraining"
+
+
+def test_load_summary_needs_history(store: Store) -> None:
+    # A single workout on a brand-new account is not a "very high" spike.
+    a = Analytics(store)
+    store.upsert_activity("garmin:first", "garmin", _ts(TODAY), {"type": "running", "training_load": 120})
+    s = a.load_summary(TODAY)
+    assert s["state"] == "unknown" and s["ratio"] is None and s["today"] == 120
+    # With two weeks of history the chronic load is averaged over those 14 days only.
+    store.upsert_daily((TODAY - timedelta(days=13)).isoformat(), {"steps": 1})
+    store.upsert_activity("garmin:old", "garmin", _ts(TODAY - timedelta(days=10)), {"type": "running", "training_load": 120})
+    s = a.load_summary(TODAY)
+    assert s["chronic"] == 120 and s["acute"] == 120 and s["ratio"] == 1.0
 
 
 def test_load_ignores_hevy_and_missing_load(store: Store) -> None:
@@ -208,3 +223,27 @@ def test_dashboard_endpoints_empty(client: Any, auth: dict[str, str]) -> None:
     assert client.get("/api/training/sessions?days=0", headers=auth).status_code == 422
     assert client.get("/api/training/sessions/hevy:unknown", headers=auth).status_code == 404
     assert client.get("/api/training/sessions/..%2F..%2Fetc", headers=auth).status_code in (404, 422)
+
+
+def test_activities_use_the_local_calendar_day(store: Store, monkeypatch: pytest.MonkeyPatch) -> None:
+    import os
+    import time
+
+    monkeypatch.setenv("TZ", "Europe/Berlin")
+    time.tzset()
+    try:
+        from app.core.dates import day_start, local_day
+
+        monday = date(2026, 12, 21)
+        ts = day_start(monday) + 30 * 60  # 00:30 local = 23:30 UTC on Sunday
+        assert local_day(ts) == monday
+        assert datetime.fromtimestamp(ts, UTC).date() == monday - timedelta(days=1)
+        store.upsert_activity("garmin:late", "garmin", ts, {"type": "running", "training_load": 80})
+        store.upsert_activity("hevy:late", "hevy", ts, {"title": "Push", "exercises": []})
+        a = Analytics(store)
+        assert a.load_summary(monday)["today"] == 80
+        assert a._load_by_day(monday, monday) == {monday.isoformat(): 80}
+    finally:
+        monkeypatch.delenv("TZ")
+        os.environ.pop("TZ", None)
+        time.tzset()

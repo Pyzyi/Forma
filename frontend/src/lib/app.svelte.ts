@@ -45,23 +45,36 @@ class AppState {
   }
 
   async startSync(): Promise<void> {
-    await post("/api/sync");
+    try {
+      await post("/api/sync");
+    } catch (e) {
+      this.toast(e instanceof Error ? e.message : "Synchronisation konnte nicht gestartet werden.", "error");
+      return;
+    }
     this.pollSync();
   }
+
+  /** finished_at of the last sync this tab has seen; undefined until the first poll. */
+  private seenFinish: number | null | undefined = undefined;
 
   async pollSync(): Promise<void> {
     if (this.pollTimer) clearTimeout(this.pollTimer);
     try {
-      const wasRunning = this.sync?.running ?? false;
       this.sync = await get<SyncStatus>("/api/sync/status");
       if (this.sync.running) {
         this.pollTimer = setTimeout(() => this.pollSync(), 1200);
-      } else if (wasRunning) {
-        this.dataVersion++;
-        const errors = Object.values(this.sync.errors);
-        if (errors.length) this.toast(errors[0], "error");
-        else this.toast("Synchronisation abgeschlossen", "success");
+        return;
       }
+      // Compare finish times rather than watching running→stopped: a fast sync
+      // can be over before the first poll.
+      const first = this.seenFinish === undefined;
+      const changed = this.sync.finished_at !== this.seenFinish;
+      this.seenFinish = this.sync.finished_at;
+      if (first || !changed) return;
+      this.dataVersion++;
+      const errors = Object.values(this.sync.errors);
+      if (errors.length) this.toast(errors[0], "error");
+      else this.toast("Synchronisation abgeschlossen", "success");
     } catch {
       /* ignore transient errors */
     }

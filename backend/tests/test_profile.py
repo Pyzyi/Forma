@@ -173,3 +173,8 @@ def test_profile_api_flow(client: TestClient, auth: dict[str, str]) -> None:
 def test_profile_api_rejects_too_many_fields(client: TestClient, auth: dict[str, str]) -> None:
     values = {f"f{i}": 1 for i in range(100)}
     assert client.put("/api/profile", json={"values": values}, headers=auth).status_code == 422
+
+
+def test_sleep_goal_keeps_quarter_hours() -> None:
+    assert validate_value("sleep_goal_h", 7.25) == 7.25
+    assert validate_value("weight_kg", 80.04) == 80.0
