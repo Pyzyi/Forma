@@ -91,7 +91,8 @@ class HostValidationMiddleware:
     With ``FORMA_ALLOWED_HOSTS`` set, only those names are accepted. Without it,
     IP addresses, ``localhost`` and private suffixes (``.local``, ``.lan``,
     ``.home.arpa`` …) are allowed, so a public DNS name that suddenly resolves to
-    the home server (DNS rebinding) is still refused.
+    the home server (DNS rebinding) is still refused. ``/healthz`` is exempt: it
+    returns a constant and lets the container health check use 127.0.0.1.
     """
 
     def __init__(self, app: ASGIApp, allowed_hosts: tuple[str, ...]) -> None:
@@ -102,7 +103,7 @@ class HostValidationMiddleware:
         return hostname in self.allowed if self.allowed else is_local_hostname(hostname)
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] == "http":
+        if scope["type"] == "http" and scope.get("path") != "/healthz":
             host = ""
             for k, v in scope.get("headers", []):
                 if k == b"host":

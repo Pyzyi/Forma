@@ -1,4 +1,6 @@
-# Runtime dependencies (pinned). Regenerate with: pip-compile --generate-hashes pyproject.toml
+# Runtime dependencies (pinned). The hash-locked file used by the Docker image is
+# requirements.lock, regenerate it with:
+#   uv pip compile requirements.txt --generate-hashes --python-version 3.13 -o requirements.lock
 fastapi==0.168.4
 uvicorn==0.58.0
 httpx==0.29.0

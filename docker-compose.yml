@@ -1,0 +1,123 @@
+# Forma on ZimaOS / CasaOS (or any Docker host)
+#
+#   git clone <repo> && cd forma
+#   docker compose up -d --build
+#   docker compose logs forma | grep Setup-Code     # one-time setup code
+#
+# Then open http://<server-ip>:8470 and finish the onboarding.
+# Data:  /DATA/AppData/forma/data   (encrypted secrets, health data)
+# Key:   /DATA/AppData/forma/keys   (master key – back it up SEPARATELY)
+
+name: forma
+
+x-hardening: &hardening
+  read_only: true
+  security_opt:
+    - no-new-privileges:true
+  cap_drop:
+    - ALL
+  logging:
+    driver: json-file
+    options:
+      max-size: "5m"
+      max-file: "3"
+
+services:
+  # One-shot: hands the bind-mounted folders to the unprivileged app user
+  # (ZimaOS creates them as root). Only CHOWN/FOWNER, then it exits.
+  forma-init:
+    <<: *hardening
+    image: forma:latest
+    pull_policy: never    # built by the "forma" service below
+    user: "0:0"
+    cap_add:
+      - CHOWN
+      - FOWNER
+    network_mode: none
+    entrypoint: ["sh", "-c", "chown -R 10001:10001 /data /keys && chmod 0700 /data /keys"]
+    volumes:
+      - /DATA/AppData/forma/data:/data
+      - /DATA/AppData/forma/keys:/keys
+    restart: "no"
+
+  forma:
+    <<: *hardening
+    image: forma:latest
+    build: .
+    pull_policy: build
+    container_name: forma
+    depends_on:
+      forma-init:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    ports:
+      - "8470:8080"
+    environment:
+      TZ: Europe/Berlin
+      # Your hostname(s), comma separated, e.g. "forma.home.arpa,192.168.1.20".
+      # Empty: IP addresses, localhost and .local/.lan/.home.arpa names only.
+      FORMA_ALLOWED_HOSTS: ""
+      # Behind a TLS reverse proxy: its address/network, e.g. "172.16.0.0/12".
+      FORMA_TRUSTED_PROXIES: ""
+      FORMA_COOKIE_SECURE: auto
+      FORMA_SYNC_INTERVAL_MINUTES: "120"
+      FORMA_LOG_LEVEL: INFO
+    volumes:
+      - /DATA/AppData/forma/data:/data
+      - /DATA/AppData/forma/keys:/keys
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 1.0
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys,urllib.request as u; sys.exit(0 if u.urlopen('http://127.0.0.1:8080/healthz', timeout=4).status == 200 else 1)"]
+      interval: 60s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+    x-casaos:
+      envs:
+        - container: FORMA_ALLOWED_HOSTS
+          description:
+            en_us: Hostnames allowed to reach Forma (comma separated)
+            de_de: Erlaubte Hostnamen (kommagetrennt)
+        - container: TZ
+          description:
+            en_us: Time zone
+            de_de: Zeitzone
+      ports:
+        - container: "8080"
+          description:
+            en_us: Web UI
+            de_de: Weboberfläche
+      volumes:
+        - container: /data
+          description:
+            en_us: Encrypted database
+            de_de: Verschlüsselte Datenbank
+        - container: /keys
+          description:
+            en_us: Master key – back up separately
+            de_de: Master-Schlüssel – getrennt sichern
+
+x-casaos:
+  architectures:
+    - amd64
+    - arm64
+  main: forma
+  category: Health
+  author: Forma contributors
+  developer: Forma contributors
+  tagline:
+    en_us: Private health and training dashboard
+    de_de: Privates Gesundheits- und Trainings-Dashboard
+  description:
+    en_us: Self-hosted dashboard for Garmin and Hevy data with an optional Mistral coach. Secrets are encrypted at rest; nothing leaves the server without your consent.
+    de_de: Selbst gehostetes Dashboard für Garmin- und Hevy-Daten mit optionalem Mistral-Coach. Zugangsdaten verschlüsselt, nichts verlässt den Server ohne Einwilligung.
+  title:
+    en_us: Forma
+  port_map: "8470"
+  scheme: http
+  index: /

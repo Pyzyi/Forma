@@ -1,0 +1,25 @@
+# Keep the build context small and free of secrets or runtime data.
+.git
+.github
+**/node_modules
+**/dist
+**/__pycache__
+**/*.pyc
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.venv
+backend/tests
+backend/static
+data
+keys
+**/*.db
+**/*.db-*
+**/*.key
+.env
+.env.*
+docs
+*.md
+!frontend/**/*.md
+Dockerfile
+docker-compose*.yml

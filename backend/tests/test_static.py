@@ -95,9 +95,11 @@ def test_host_validation(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
     from app.main import create_app
 
     with TestClient(create_app(), base_url="http://forma.local:8080") as c:
-        assert c.get("/healthz").status_code == 200
-        assert c.get("/healthz", headers={"host": "evil.example"}).status_code == 400
-        assert c.get("/healthz", headers={"host": "192.168.1.10:8080"}).status_code == 200
+        assert c.get("/api/auth/state").status_code == 200
+        assert c.get("/api/auth/state", headers={"host": "evil.example"}).status_code == 400
+        assert c.get("/api/auth/state", headers={"host": "localhost"}).status_code == 400
+        assert c.get("/api/auth/state", headers={"host": "192.168.1.10:8080"}).status_code == 200
+        assert c.get("/healthz", headers={"host": "127.0.0.1:8080"}).status_code == 200
 
 
 def test_default_host_policy_blocks_public_names(env: Env) -> None:
@@ -106,6 +108,9 @@ def test_default_host_policy_blocks_public_names(env: Env) -> None:
 
     with TestClient(create_app(), base_url="http://localhost") as c:
         for host in ("localhost:8080", "192.168.1.10", "[fd00::1]:8080", "zimaos.local", "nas.lan", "box.home.arpa"):
-            assert c.get("/healthz", headers={"host": host}).status_code == 200, host
+            assert c.get("/api/auth/state", headers={"host": host}).status_code == 200, host
         for host in ("evil.example", "attacker.com:8080", "local.evil.com"):
-            assert c.get("/healthz", headers={"host": host}).status_code == 400, host
+            assert c.get("/api/auth/state", headers={"host": host}).status_code == 400, host
+            assert c.get("/", headers={"host": host}).status_code == 400, host
+        # The health check stays reachable on loopback whatever the Host header.
+        assert c.get("/healthz", headers={"host": "evil.example"}).status_code == 200

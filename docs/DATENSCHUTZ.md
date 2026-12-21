@@ -1,0 +1,69 @@
+# Datenschutz (DSGVO)
+
+Forma ist für den **privaten Eigenbetrieb** gedacht: eine Person hostet die App für sich selbst. In diesem Fall greift meist die Haushaltsausnahme (Art. 2 Abs. 2 lit. c DSGVO). Die App ist trotzdem so gebaut, dass sie die Grundsätze der DSGVO technisch umsetzt. Das ist wichtig, sobald Forma für andere Personen betrieben wird oder Daten an Dritte (OpenRouter/Mistral) gehen.
+
+Dieses Dokument ist keine Rechtsberatung.
+
+## Verarbeitete Daten
+
+| Kategorie | Beispiele | Quelle | Art. 9? |
+|---|---|---|---|
+| Kontodaten | Passwort-Hash, Sitzungen (gehasht), Audit-Log | Nutzer, System | nein |
+| Zugangsdaten | Garmin-Tokens, Hevy-API-Key, OpenRouter-API-Key | Nutzer | nein |
+| Profil | Geburtsdatum, Geschlecht, Größe, Gewicht, Ziele, Erfahrung, Einschränkungen | Nutzer, Garmin, Hevy | teilweise (Gesundheit) |
+| Gesundheitswerte | Schlaf, HRV, Ruhepuls, Body Battery, Stress, SpO₂, Atmung, VO2max | Garmin | **ja** |
+| Training | Aktivitäten, Herzfrequenz, Sätze, Gewichte, Wiederholungen | Garmin, Hevy | **ja** |
+| Coach | Chatverlauf, Tagesbriefings | Nutzer, Mistral | **ja** |
+
+Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telemetrie, kein Tracking und keine Cookies außer dem technisch nötigen Sitzungs-Cookie.
+
+## Grundsätze nach Art. 5 und Art. 25 DSGVO
+
+| Grundsatz | Umsetzung |
+|---|---|
+| Rechtmäßigkeit und Transparenz | Onboarding erklärt jede Verbindung; „Geteilte Daten“ zeigt den exakten KI-Kontext vor dem Senden. |
+| Zweckbindung | Daten dienen nur der Anzeige und Auswertung für die nutzende Person; keine Weitergabe außer an den gewählten KI-Dienst. |
+| Datenminimierung | Kein GPS, keine Rohdaten-Streams; an den Coach gehen nur aggregierte Kennzahlen (14 Tage, letzte 12 Einheiten, Top-6-Bestwerte). Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
+| Richtigkeit | Manuelle Korrekturen haben Vorrang vor synchronisierten Werten und lassen sich zurücksetzen. |
+| Speicherbegrenzung | Aufbewahrungsfrist einstellbar (1, 2 oder 5 Jahre, oder unbegrenzt; Standard 2 Jahre). Ältere Daten werden automatisch gelöscht. |
+| Integrität und Vertraulichkeit | AES-256-GCM für Inhalte, Argon2id, gehärteter Container; siehe [SECURITY.md](../SECURITY.md). |
+| Privacy by Default | Coach ist aus, bis Schlüssel *und* Einwilligung vorliegen; ZDR und „nur Mistral“ sind voreingestellt. |
+
+## Einwilligung für den KI-Coach (Art. 9 Abs. 2 lit. a)
+
+- Die Einwilligung wird in *Einstellungen → KI-Coach* aktiv erteilt, mit Datum gespeichert und im Audit-Log festgehalten.
+- Ein Widerruf ist jederzeit mit einem Klick möglich. Danach wird nichts mehr übertragen.
+- Ohne Einwilligung lehnt der Server jeden Coach-Aufruf ab, nicht nur die Oberfläche.
+
+## Empfänger und Drittlandtransfer
+
+| Empfänger | Zweck | Hinweis |
+|---|---|---|
+| Garmin | Abruf der eigenen Daten | Daten liegen dort ohnehin; Forma liest nur. |
+| Hevy | Abruf der eigenen Workouts | Nur lesende API-Aufrufe. |
+| OpenRouter (USA) → Mistral AI (EU) | KI-Coach | OpenRouter leitet nur an Mistral weiter (`only`, `allow_fallbacks: false`), mit Zero Data Retention (`zdr`) und ohne Trainingsnutzung (`data_collection: deny`). Für OpenRouter als US-Anbieter gelten dessen Bedingungen bzw. das EU-US Data Privacy Framework, soweit zertifiziert. Wer das vermeiden will, nutzt den Coach nicht; alle anderen Funktionen arbeiten vollständig lokal. |
+
+## Betroffenenrechte
+
+| Recht | In Forma |
+|---|---|
+| Auskunft, Art. 15 / Datenübertragbarkeit, Art. 20 | *Einstellungen → Datenschutz → Export*: vollständiger, maschinenlesbarer JSON-Export (nach erneuter Passworteingabe). |
+| Berichtigung, Art. 16 | Profil jederzeit änderbar; manuelle Werte überschreiben synchronisierte. |
+| Löschung, Art. 17 | „Gesundheitsdaten löschen“ (Konto und Verbindungen bleiben) oder „Alles löschen“ (inklusive Konto und Zugangsdaten, mit Schlüsselrotation). Beides erfordert Passwort und Bestätigungswort. |
+| Widerruf, Art. 7 Abs. 3 | Einwilligung für den Coach jederzeit widerrufbar. |
+| Einschränkung, Art. 18 / Widerspruch, Art. 21 | Verbindungen lassen sich einzeln trennen; der Sync stoppt sofort. |
+
+Hinweis: Löschen in Forma entfernt die Daten *aus Forma*. Die Daten bei Garmin und Hevy bleiben davon unberührt und werden dort verwaltet.
+
+## Technische und organisatorische Maßnahmen (Art. 32)
+
+Siehe [SECURITY.md](../SECURITY.md) und [BSI-GRUNDSCHUTZ.md](BSI-GRUNDSCHUTZ.md). Für den Betrieb empfohlen:
+
+1. Zugriff nur aus dem Heimnetz oder per VPN; sonst TLS-Reverse-Proxy.
+2. Verschlüsselte Backups von `data/`; den Schlüssel aus `keys/` getrennt aufbewahren (z. B. Passwortmanager).
+3. Regelmäßige Updates des Containers (Dependabot-PRs, neues Image bauen).
+4. Host-Festplattenverschlüsselung, wenn das Gerät physisch zugänglich ist.
+
+## Datenschutz-Folgenabschätzung (Art. 35)
+
+Für den rein privaten Einsatz nicht erforderlich. Wird Forma für andere Personen betrieben (Verein, Coaching), ist wegen der Gesundheitsdaten in der Regel eine DSFA nötig. Das Bedrohungsmodell in [ARCHITEKTUR.md](ARCHITEKTUR.md) kann dafür als Grundlage dienen. Forma ist allerdings als Einzelnutzer-Anwendung konzipiert.

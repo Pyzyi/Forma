@@ -1,0 +1,72 @@
+# Architektur und Bedrohungsmodell
+
+## Überblick
+
+```
+ Browser (Svelte-SPA, CSP-strikt)
+        │  HTTPS über Reverse-Proxy  (oder HTTP im Heimnetz)
+        ▼
+ ┌──────────────── Container (uid 10001, read-only, cap_drop ALL) ───────────────┐
+ │ uvicorn / FastAPI                                                              │
+ │   Middleware: Host-Validierung → Security-Header → GZip → Body-Limit (64 KiB)   │
+ │   api/        Auth · Profil · Verbindungen · Daten · Coach · Einstellungen      │
+ │   services/   Sync-Scheduler · Profil-Herkunft · Analytik · Coach-Kontext       │
+ │   integrations/ Garmin · Hevy · OpenRouter   (Fakes im Demo-/Testmodus)         │
+ │   core/       AES-256-GCM/HKDF · Argon2id · Sitzungen/CSRF · Login-Bremse       │
+ │   db/         SQLite (WAL, secure_delete) – Inhalte feldweise verschlüsselt     │
+ └───────────────┬─────────────────────────────────────┬──────────────────────────┘
+                 │ /data (DB)                          │ /keys (Master-Schlüssel)
+                 ▼                                     ▼
+            Volume 0700                           Volume 0700 – getrennt sichern
+
+ Ausgehend (nur HTTPS):  Garmin Connect · api.hevyapp.com · openrouter.ai (→ Mistral)
+```
+
+**Bewusst schlank**: ein Prozess, keine Datenbank-Server, kein Redis, keine Worker-Container. Der Sync läuft als Hintergrund-Thread im selben Prozess. Das Frontend kommt ohne Laufzeit-Abhängigkeiten aus; Diagramme sind eigene SVG-Komponenten, die Schrift ist selbst gehostet. Im Leerlauf braucht der Container rund 50 MB RAM und fast keine CPU.
+
+## Datenfluss
+
+1. **Sync** (alle `FORMA_SYNC_INTERVAL_MINUTES`, beim ersten Mal `FORMA_INITIAL_BACKFILL_DAYS` rückwirkend):
+   - Garmin: Tageswerte (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte …), Aktivitäten, Körperwerte, Leistungskennzahlen (VO2max, Laktatschwelle).
+   - Hevy: Workouts inklusive Änderungen und Löschungen (Events-Endpunkt), Übungsvorlagen, Körpermaße.
+   - Normalisierung in ein gemeinsames Format. Jedes Feld wird geprüft und begrenzt; was nicht passt, wird verworfen.
+2. **Deduplizierung**: Ein Hevy-Workout, das sich zeitlich mit einer Garmin-Krafteinheit überschneidet, wird mit ihr verknüpft. Angezeigt wird eine Einheit mit den Satzdaten aus Hevy und der Herzfrequenz aus Garmin.
+3. **Profil-Herkunft**: Jeder Profilwert hat eine Quelle (`sync:garmin`, `sync:hevy`, `manual`). Manuelle Werte haben Vorrang; „Zurücksetzen“ stellt den synchronisierten Wert wieder her. Beim Gewicht gewinnt die jeweils jüngste Messung.
+4. **Analytik** wird bei Abruf aus den entschlüsselten Daten berechnet; es gibt keine zweite, unverschlüsselte Kopie.
+5. **Coach**: Aus den Daten wird ein kompakter Kontext gebaut (Profil, 14 Tage Kennzahlen, letzte Einheiten, Bestwerte). Er geht nur nach Einwilligung an OpenRouter und ist in der App unter „Geteilte Daten“ vollständig einsehbar.
+
+## Vertrauensgrenzen
+
+| Grenze | Annahme | Kontrolle |
+|---|---|---|
+| Browser ↔ Server | Netz kann mitlesen (WLAN, fremde Geräte) | TLS-Proxy empfohlen, `Secure`-Cookies, HSTS optional |
+| Server ↔ Garmin/Hevy/OpenRouter | Gegenstelle kann fehlerhafte oder feindliche Daten liefern | Zertifikatsprüfung, Größen- und Zeitlimits, strikte Normalisierung |
+| Container ↔ Host | Host-Admin ist vertrauenswürdig | Least Privilege im Container; Schlüssel getrennt vom Datenvolume |
+| Coach-Ausgabe ↔ Browser | Modellantwort ist nicht vertrauenswürdig | Rendering ohne HTML, nur Text/Markdown-Elemente; Längenbegrenzung |
+
+## Bedrohungsmodell (STRIDE)
+
+| Bedrohung | Szenario | Gegenmaßnahme |
+|---|---|---|
+| **S**poofing | Jemand im LAN legt vor dem Besitzer ein Konto an | Setup-Code nur im Container-Log; Code-Versuche gebremst |
+| | Passwort-Raten | Argon2id, Login-Bremse pro Client und global, kein Benutzername zu erraten |
+| | Session-Diebstahl über XSS | `HttpOnly`-Cookie, strikte CSP, kein `{@html}` |
+| **T**ampering | CSRF von einer fremden Seite | `SameSite=Strict` und CSRF-Header für alle API-Aufrufe |
+| | Manipulation der DB-Datei | AES-GCM mit Associated Data: veränderte oder vertauschte Datensätze fallen beim Entschlüsseln auf |
+| | Lieferkette (manipulierte Pakete) | Hash-gepinnte Wheels, Digest-gepinnte Images, SHA-gepinnte Actions, Dependabot |
+| **R**epudiation | Unklar, wer Daten exportiert oder gelöscht hat | Audit-Log (Login, Export, Löschung, Verbindungen, Einwilligung) ohne Gesundheitsdaten |
+| **I**nformation disclosure | Backup oder Datenträger gelangt in fremde Hände | Inhalte verschlüsselt, Schlüssel separat |
+| | DNS-Rebinding aus dem Browser | Host-Validierung |
+| | Abfluss an KI-Anbieter | Opt-in, Datenminimierung, ZDR und `data_collection: deny`, nur Mistral, keine Fallbacks |
+| | Logs enthalten sensible Daten | Keine Bodies, Tokens oder Gesundheitswerte in Logs; Drittbibliotheken leise gestellt |
+| **D**enial of service | Große Anfragen oder Antworten | 64-KiB-Body-Limit, Antwortlimits (Hevy 4 MiB, OpenRouter 2 MiB, Stream 512 KiB/180 s) |
+| | Argon2-Speicherverbrauch durch parallele Logins | max. 2 parallele Hash-Berechnungen, danach 503 |
+| | Ressourcenhunger auf dem NAS | Container-Limits für RAM, CPU und PIDs |
+| **E**levation of privilege | Ausbruch aus der Anwendung | Nicht-Root, read-only, keine Capabilities, `no-new-privileges`, kein Shell-Aufruf im Code |
+
+## Wichtige Entscheidungen
+
+- **SQLite statt Postgres**: ein Nutzer, wenige Megabyte Daten, kein zusätzlicher Dienst und keine zusätzliche Angriffsfläche.
+- **Feldweise Verschlüsselung statt SQLCipher**: keine native Sonderbibliothek, Schlüssel pro Zweck, Datensatzbindung über AAD.
+- **Svelte ohne UI-Bibliothek**: kleines Bundle (~63 kB gzip), volle Kontrolle über das Design, CSP-kompatibel.
+- **Kein eigener KI-Server**: Mistral über OpenRouter mit ZDR. Lokale Modelle bräuchten auf einem NAS ein Vielfaches an RAM und CPU.
