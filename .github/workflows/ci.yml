@@ -132,6 +132,8 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     needs: [backend, frontend, secrets, image]
     strategy:
+      fail-fast: false
+      max-parallel: 1  # the first push creates the package; two at once collide
       matrix:
         include:
           - { arch: amd64, runner: ubuntu-latest }
@@ -153,7 +155,11 @@ jobs:
           docker build --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$image:sha-$GITHUB_SHA-$ARCH" .
           docker run --rm "$image:sha-$GITHUB_SHA-$ARCH" python -c "import app.main"
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          docker push "$image:sha-$GITHUB_SHA-$ARCH"
+          for attempt in 1 2 3; do
+            docker push -q "$image:sha-$GITHUB_SHA-$ARCH" && exit 0
+            sleep $((attempt * 15))
+          done
+          exit 1
 
   publish-latest:
     name: Publish image (latest)
