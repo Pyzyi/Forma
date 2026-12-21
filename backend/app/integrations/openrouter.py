@@ -1,0 +1,169 @@
+"""OpenRouter client restricted to Mistral models with strict privacy routing.
+
+Every request carries provider preferences that
+* only allow providers that do not train on prompts (``data_collection: deny``),
+* optionally require Zero Data Retention endpoints (``zdr: true``),
+* optionally pin the provider to Mistral AI itself (``only: ["Mistral"]``),
+* forbid silent fallbacks to other providers (``allow_fallbacks: false``).
+
+No attribution headers (HTTP-Referer / X-Title) and no ``user`` identifier are
+sent, so requests carry nothing that identifies the person.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+import httpx
+
+from .base import IntegrationError, integer, num, text
+
+BASE_URL = "https://openrouter.ai/api/v1"
+API_KEY_RE = re.compile(r"^sk-or-[A-Za-z0-9_-]{16,200}$")
+MODEL_RE = re.compile(r"^mistralai/[a-z0-9._-]{1,80}$")
+
+
+@dataclass(frozen=True)
+class Privacy:
+    zdr: bool = True
+    only_mistral: bool = True
+
+    def provider_block(self) -> dict[str, Any]:
+        block: dict[str, Any] = {"data_collection": "deny", "allow_fallbacks": False}
+        if self.zdr:
+            block["zdr"] = True
+        if self.only_mistral:
+            block["only"] = ["Mistral"]
+        return block
+
+
+def validate_model(model: str) -> str:
+    if not MODEL_RE.match(model) or model.endswith(":free"):
+        raise IntegrationError("Nur kostenpflichtige Mistral-Modelle (mistralai/…) sind erlaubt.")
+    return model
+
+
+def _error_message(resp: httpx.Response) -> IntegrationError:
+    if resp.status_code in (401, 403):
+        return IntegrationError("OpenRouter hat den API-Key abgelehnt.", auth=True)
+    if resp.status_code == 402:
+        return IntegrationError("Das OpenRouter-Guthaben reicht nicht aus.")
+    if resp.status_code == 429:
+        return IntegrationError("OpenRouter begrenzt gerade die Anfragen.", rate_limited=True)
+    if resp.status_code == 404:
+        return IntegrationError(
+            "Kein Anbieter erfüllt die Datenschutz-Vorgaben für dieses Modell. "
+            "Wähle ein anderes Mistral-Modell oder lockere die ZDR-Einstellung."
+        )
+    return IntegrationError(f"OpenRouter antwortete mit Status {resp.status_code}.")
+
+
+class OpenRouterClient:
+    def __init__(self, api_key: str, transport: httpx.BaseTransport | None = None) -> None:
+        if not API_KEY_RE.match(api_key):
+            raise IntegrationError("Der OpenRouter-API-Key hat ein ungültiges Format (sk-or-…).", auth=True)
+        self._http = httpx.Client(
+            base_url=BASE_URL,
+            headers={"authorization": f"Bearer {api_key}", "content-type": "application/json"},
+            timeout=httpx.Timeout(90.0, connect=10.0),
+            transport=transport,
+            follow_redirects=False,
+        )
+
+    def close(self) -> None:
+        self._http.close()
+
+    def __enter__(self) -> OpenRouterClient:
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def validate(self) -> None:
+        try:
+            resp = self._http.get("/key")
+        except httpx.HTTPError as exc:
+            raise IntegrationError("OpenRouter ist nicht erreichbar.") from exc
+        if resp.status_code != 200:
+            raise _error_message(resp)
+
+    def mistral_models(self) -> list[dict[str, Any]]:
+        try:
+            resp = self._http.get("/models")
+        except httpx.HTTPError as exc:
+            raise IntegrationError("OpenRouter ist nicht erreichbar.") from exc
+        if resp.status_code != 200:
+            raise _error_message(resp)
+        models = []
+        for m in (resp.json() or {}).get("data") or []:
+            mid = text(m.get("id"), 100) if isinstance(m, dict) else None
+            if not mid or not MODEL_RE.match(mid) or mid.endswith(":free"):
+                continue
+            pricing = m.get("pricing") or {}
+            models.append(
+                {
+                    "id": mid,
+                    "name": text(m.get("name"), 100) or mid,
+                    "created": integer(m.get("created"), 0, 10**11) or 0,
+                    "context_length": integer(m.get("context_length"), 0, 10**8),
+                    # USD per 1M tokens
+                    "price_in": round((num(pricing.get("prompt"), 0, 1) or 0) * 1e6, 3),
+                    "price_out": round((num(pricing.get("completion"), 0, 1) or 0) * 1e6, 3),
+                }
+            )
+        models.sort(key=lambda x: x["created"], reverse=True)
+        return models
+
+    def _body(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int, stream: bool) -> dict[str, Any]:
+        return {
+            "model": validate_model(model),
+            "messages": messages,
+            "max_tokens": max_tokens,
+            "temperature": 0.4,
+            "stream": stream,
+            "provider": privacy.provider_block(),
+        }
+
+    def complete(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 900) -> str:
+        try:
+            resp = self._http.post("/chat/completions", json=self._body(model, messages, privacy, max_tokens, False))
+        except httpx.HTTPError as exc:
+            raise IntegrationError("OpenRouter ist nicht erreichbar.") from exc
+        if resp.status_code != 200:
+            raise _error_message(resp)
+        data = resp.json()
+        if isinstance(data, dict) and data.get("error"):
+            raise IntegrationError("Das Modell hat einen Fehler gemeldet.")
+        content = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content")
+        if not isinstance(content, str):
+            raise IntegrationError("Das Modell lieferte keine Antwort.")
+        return content
+
+    def stream(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 1200) -> Iterator[str]:
+        body = self._body(model, messages, privacy, max_tokens, True)
+        try:
+            with self._http.stream("POST", "/chat/completions", json=body) as resp:
+                if resp.status_code != 200:
+                    resp.read()
+                    raise _error_message(resp)
+                for line in resp.iter_lines():
+                    if not line.startswith("data: "):
+                        continue  # SSE comments / keep-alives
+                    data = line[6:].strip()
+                    if data == "[DONE]":
+                        return
+                    try:
+                        chunk = json.loads(data)
+                    except ValueError:
+                        continue
+                    if chunk.get("error"):
+                        raise IntegrationError("Das Modell hat die Antwort abgebrochen.")
+                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                    if isinstance(delta, str) and delta:
+                        yield delta
+        except httpx.HTTPError as exc:
+            raise IntegrationError("Die Verbindung zu OpenRouter wurde unterbrochen.") from exc

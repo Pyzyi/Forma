@@ -1,0 +1,64 @@
+"""Application object graph, built once at startup."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from .config import Settings
+from .core.auth import LoginThrottle, SessionManager, SetupCode
+from .core.crypto import KeyRing, load_or_create_master_key
+from .core.ratelimit import RateLimiter
+from .db.database import Database
+from .db.store import Store
+from .integrations import Integrations
+from .services.analytics import Analytics
+from .services.coach import CoachService
+from .services.profile import ProfileService
+from .services.sync import SyncEngine
+
+
+@dataclass
+class AppContext:
+    settings: Settings
+    db: Database
+    store: Store
+    sessions: SessionManager
+    throttle: LoginThrottle
+    setup_code: SetupCode
+    integrations: Integrations
+    sync: SyncEngine
+    analytics: Analytics
+    profile: ProfileService
+    coach: CoachService
+    ai_limiter: RateLimiter
+
+    @property
+    def has_user(self) -> bool:
+        return self.db.conn().execute("SELECT 1 FROM app_user WHERE id = 1").fetchone() is not None
+
+    @property
+    def onboarding_complete(self) -> bool:
+        return self.store.get_meta("onboarding_complete") == "1"
+
+
+def build_context(settings: Settings) -> AppContext:
+    keys = KeyRing(load_or_create_master_key(settings.key_file, settings.master_key_b64))
+    db = Database(settings.db_path)
+    db.migrate()
+    store = Store(db, keys)
+    integrations = Integrations(demo=settings.demo_mode)
+    analytics = Analytics(store)
+    return AppContext(
+        settings=settings,
+        db=db,
+        store=store,
+        sessions=SessionManager(store, settings.session_idle_minutes, settings.session_absolute_hours),
+        throttle=LoginThrottle(),
+        setup_code=SetupCode(settings.setup_code),
+        integrations=integrations,
+        sync=SyncEngine(store, integrations, settings.initial_backfill_days),
+        analytics=analytics,
+        profile=ProfileService(store),
+        coach=CoachService(store, analytics),
+        ai_limiter=RateLimiter(limit=20, window_s=60),
+    )

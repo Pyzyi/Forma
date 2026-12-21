@@ -1,0 +1,222 @@
+"""AI coach: privacy-minimised context building and model interaction.
+
+Data minimisation (Art. 5(1)(c) GDPR) is enforced here – this module is the
+only place that decides what leaves the server:
+
+* Age instead of birth date, no nickname, no account identifiers, no ids.
+* No GPS, no device names, no Garmin activity titles (they often contain the
+  city), no free-text notes. Workouts are described by type and exercises.
+* Injuries / limitations are only included after explicit opt-in.
+* Aggregates of the last 14 days instead of raw time series.
+
+The exact payload can be previewed by the user before anything is sent.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from ..db.store import Store
+from ..integrations.base import IntegrationError, text
+from ..integrations.openrouter import Privacy
+from .analytics import CARDIO_LABELS, Analytics, workout_metrics
+from .profile import ProfileService, age_from
+
+MAX_USER_MESSAGE = 2000
+HISTORY_TURNS = 10
+
+_GOAL_DE = {
+    "muscle": "Muskelaufbau",
+    "strength": "Maximalkraft",
+    "fat_loss": "Fettabbau",
+    "endurance": "Ausdauer",
+    "health": "Gesundheit",
+    "performance": "Leistung im Sport",
+    "mobility": "Beweglichkeit",
+}
+_LEVEL_DE = {"beginner": "Einsteiger", "intermediate": "Fortgeschritten", "advanced": "Erfahren", "elite": "Leistungssport"}
+_SEX_DE = {"male": "männlich", "female": "weiblich", "other": "divers"}
+_EQUIP_DE = {"gym": "Fitnessstudio", "home_full": "Heimstudio (voll)", "home_basic": "Heim (Basis)", "bodyweight": "nur Körpergewicht"}
+_TONE = {
+    "direct": "Sei direkt, knapp und fordernd wie ein erfahrener Coach.",
+    "supportive": "Sei motivierend, freundlich und ermutigend.",
+    "analytical": "Sei analytisch, erkläre Zusammenhänge mit Zahlen.",
+}
+
+SYSTEM_PROMPT = """Du bist "Forma Coach", ein evidenzbasierter Fitness- und Erholungscoach.
+Antworte immer auf Deutsch. {tone}
+
+Regeln:
+- Stütze dich auf die bereitgestellten Messdaten und nenne konkrete Zahlen.
+- Wenn Daten fehlen oder unsicher sind, sage das offen.
+- Du stellst keine Diagnosen und ersetzt keine ärztliche Beratung. Bei Warnzeichen
+  (Brustschmerz, Schwindel, anhaltend stark erhöhter Ruhepuls, Verletzungsschmerz)
+  empfiehl ärztliche Abklärung.
+- Frage niemals nach Namen, Adressen, Kontodaten oder anderen Identifikatoren.
+- Format: kurze Absätze, Aufzählungen mit "-", Hervorhebungen mit **fett**,
+  Zwischenüberschriften mit "### ". Keine Tabellen, keine Links, keine Bilder.
+- Halte Antworten fokussiert (in der Regel unter 250 Wörtern)."""
+
+BRIEF_INSTRUCTION = """Erstelle das Tagesbriefing für heute. Antworte AUSSCHLIESSLICH mit einem
+JSON-Objekt ohne weiteren Text, exakt in dieser Form:
+{"headline": "<max. 90 Zeichen>", "status": "<2 Sätze zum Erholungszustand>",
+"recommendation": "<konkrete Trainingsempfehlung für heute, max. 3 Sätze>",
+"focus": ["<Punkt>", "<Punkt>", "<Punkt>"]}"""
+
+
+def _fmt(v: Any, unit: str = "", digits: int = 0) -> str:
+    if v is None:
+        return "–"
+    if isinstance(v, float):
+        v = round(v, digits) if digits else round(v)
+    return f"{v}{unit}"
+
+
+class CoachService:
+    def __init__(self, store: Store, analytics: Analytics) -> None:
+        self.store = store
+        self.analytics = analytics
+        self.profile = ProfileService(store)
+
+    # -- context -------------------------------------------------------------
+    def build_context(self) -> str:
+        today = date.today()
+        p = self.profile.values(self.analytics.latest_body())
+        lines = ["## Profil"]
+        age = age_from(p.get("birth_date"))
+        lines.append(
+            f"- Alter: {_fmt(age)} | Geschlecht: {_SEX_DE.get(p.get('sex') or '', '–')} | "
+            f"Größe: {_fmt(p.get('height_cm'), ' cm')} | Gewicht: {_fmt(p.get('weight_kg'), ' kg', 1)} | "
+            f"Körperfett: {_fmt(p.get('body_fat_percent'), ' %', 1)}"
+        )
+        lines.append(
+            f"- VO2max: {_fmt(p.get('vo2max'))} | Max-HF: {_fmt(p.get('max_hr'))} | "
+            f"Laktatschwelle-HF: {_fmt(p.get('lactate_threshold_hr'))}"
+        )
+        lines.append(
+            f"- Erfahrung: {_LEVEL_DE.get(p.get('experience_level') or '', '–')}"
+            f" ({_fmt(p.get('training_years'))} Jahre) | Ziele: " + (", ".join(_GOAL_DE.get(g, g) for g in p.get("goals") or []) or "–")
+        )
+        lines.append(
+            f"- Verfügbarkeit: {_fmt(p.get('days_per_week'))} Tage/Woche à {_fmt(p.get('session_minutes'))} min | "
+            f"Equipment: {_EQUIP_DE.get(p.get('equipment') or '', '–')} | Sportarten: {', '.join(p.get('sports') or []) or '–'}"
+        )
+        lines.append(f"- Schlafziel: {_fmt(p.get('sleep_goal_h'), ' h', 1)} | Zielgewicht: {_fmt(p.get('target_weight_kg'), ' kg', 1)}")
+        if p.get("share_limitations_with_ai") and p.get("limitations"):
+            lines.append(f"- Einschränkungen (vom Nutzer freigegeben): {text(p['limitations'], 500)}")
+
+        daily = self.store.get_daily_range((today - timedelta(days=13)).isoformat(), today.isoformat())
+        recovery = self.analytics.recovery_series(today - timedelta(days=13), today)
+        lines += [
+            "",
+            "## Letzte 14 Tage (Datum: Schlaf h / Schlafscore / HRV ms / Ruhepuls / Body Battery max / Stress / Schritte / Erholung)",
+        ]
+        for i in range(14):
+            d = (today - timedelta(days=13 - i)).isoformat()
+            x = daily.get(d) or {}
+            sl = x.get("sleep") or {}
+            lines.append(
+                f"- {d}: {_fmt(sl.get('total_s', 0) / 3600 if sl.get('total_s') else None, '', 1)} / "
+                f"{_fmt(sl.get('score'))} / {_fmt((x.get('hrv') or {}).get('last_night'))} / {_fmt(x.get('resting_hr'))} / "
+                f"{_fmt(x.get('body_battery_high'))} / {_fmt(x.get('stress_avg'))} / {_fmt(x.get('steps'))} / "
+                f"{_fmt((recovery.get(d) or {}).get('score'))}"
+            )
+        load = self.analytics.load_summary(today)
+        lines += [
+            "",
+            f"## Belastung: akut 7 T = {load['acute']}, chronisch Ø/Woche = {load['chronic']}, Verhältnis = {_fmt(load['ratio'], '', 2)} ({load['state']})",
+        ]
+
+        lines += ["", "## Letzte Einheiten"]
+        for s in self._recent_sessions(today):
+            lines.append(s)
+
+        stats = self.analytics.strength_stats(8)
+        if stats["prs"]:
+            lines += ["", "## Geschätzte 1RM-Bestwerte (Epley, 8 Wochen)"]
+            lines += [f"- {pr['exercise']}: {pr['e1rm']} kg ({pr['weight_kg']} kg × {pr['reps']}, {pr['date']})" for pr in stats["prs"][:6]]
+        if stats["muscle_sets_7d"]:
+            lines += ["", "## Harte Sätze pro Muskelgruppe (7 Tage)"]
+            lines.append("- " + ", ".join(f"{k}: {v:g}" for k, v in stats["muscle_sets_7d"].items()))
+        lines += ["", f"Heute ist {today.isoformat()} ({['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'][today.weekday()]})."]
+        return "\n".join(lines)
+
+    def _recent_sessions(self, today: date) -> list[str]:
+        start = today - timedelta(days=13)
+        acts = self.store.get_activities(
+            int(datetime(start.year, start.month, start.day, tzinfo=UTC).timestamp()),
+            int(datetime(today.year, today.month, today.day, tzinfo=UTC).timestamp()) + 86400,
+        )
+        out = []
+        for a in acts[:12]:
+            if a.source == "garmin" and a.linked_id:
+                continue
+            d = datetime.fromtimestamp(a.start_ts, UTC).date().isoformat()
+            if a.source == "hevy":
+                m = workout_metrics(a.payload)
+                ex_parts = []
+                for ex in a.payload.get("exercises", [])[:8]:
+                    work = [s for s in ex.get("sets", []) if s.get("type", "normal") != "warmup"]
+                    top = max(work, key=lambda s: (s.get("weight_kg") or 0, s.get("reps") or 0), default=None)
+                    if top:
+                        ex_parts.append(
+                            f"{ex['title']} {len(work)}×, Top {_fmt(top.get('weight_kg'), ' kg', 1)}×{_fmt(top.get('reps'))}"
+                            + (f" RPE {top['rpe']}" if top.get("rpe") else "")
+                        )
+                out.append(f"- {d} Kraft ({m['work_sets']} Sätze, {m['tonnage_kg']} kg Volumen): " + "; ".join(ex_parts))
+            else:
+                p = a.payload
+                label = CARDIO_LABELS.get(p.get("type", ""), "Aktivität")
+                dist = f", {p['distance_m'] / 1000:.1f} km" if p.get("distance_m") else ""
+                out.append(
+                    f"- {d} {label}: {_fmt((p.get('duration_s') or 0) / 60)} min{dist}, Ø-HF {_fmt(p.get('avg_hr'))}, "
+                    f"Load {_fmt(p.get('training_load'))}, TE {_fmt(p.get('aerobic_te'), '', 1)}/{_fmt(p.get('anaerobic_te'), '', 1)}"
+                )
+        return out or ["- keine Einheiten erfasst"]
+
+    # -- model interaction ---------------------------------------------------
+    def _system(self) -> list[dict[str, str]]:
+        tone = self.profile.values().get("coach_tone") or "direct"
+        return [
+            {"role": "system", "content": SYSTEM_PROMPT.format(tone=_TONE.get(tone, _TONE["direct"]))},
+            {"role": "system", "content": "Aktuelle Messdaten des Nutzers:\n\n" + self.build_context()},
+        ]
+
+    def chat_messages(self, user_message: str) -> list[dict[str, str]]:
+        history = self.store.get_coach_messages(limit=HISTORY_TURNS * 2)
+        msgs = self._system()
+        msgs += [{"role": m["role"], "content": m["content"]} for m in history]
+        msgs.append({"role": "user", "content": user_message})
+        return msgs
+
+    def brief_messages(self) -> list[dict[str, str]]:
+        return [*self._system(), {"role": "user", "content": BRIEF_INSTRUCTION}]
+
+    @staticmethod
+    def parse_brief(raw: str) -> dict[str, Any]:
+        match = re.search(r"\{.*\}", raw, re.DOTALL)
+        if not match:
+            raise IntegrationError("Das Modell lieferte kein gültiges Briefing.")
+        try:
+            data = json.loads(match.group(0))
+        except ValueError as exc:
+            raise IntegrationError("Das Modell lieferte kein gültiges Briefing.") from exc
+        if not isinstance(data, dict):
+            raise IntegrationError("Das Modell lieferte kein gültiges Briefing.")
+        focus = data.get("focus") if isinstance(data.get("focus"), list) else []
+        brief = {
+            "headline": text(data.get("headline"), 140),
+            "status": text(data.get("status"), 600),
+            "recommendation": text(data.get("recommendation"), 800),
+            "focus": [f for f in (text(x, 160) for x in focus[:5]) if f],
+        }
+        if not brief["headline"] or not brief["recommendation"]:
+            raise IntegrationError("Das Modell lieferte ein unvollständiges Briefing.")
+        return brief
+
+
+def privacy_from_settings(settings: dict[str, Any]) -> Privacy:
+    return Privacy(zdr=bool(settings.get("ai_zdr", True)), only_mistral=bool(settings.get("ai_only_mistral", True)))

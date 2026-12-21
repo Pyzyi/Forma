@@ -1,0 +1,147 @@
+"""App settings and data-subject rights (access/export, erasure, audit log)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi.concurrency import run_in_threadpool
+from pydantic import BaseModel, ConfigDict, Field
+
+from .. import __version__
+from ..core.auth import SetupCode, verify_password
+from ..integrations.base import IntegrationError
+from ..integrations.openrouter import validate_model
+from .deps import SESSION_COOKIE, AuthSession, Ctx, ip_of
+
+router = APIRouter(prefix="/api", tags=["settings"])
+
+DEFAULTS: dict[str, Any] = {
+    "ai_model": None,
+    "ai_zdr": True,
+    "ai_only_mistral": True,
+    "ai_consent": False,
+    "ai_consent_at": None,
+    "retention_days": 730,
+    "theme": "dark",
+}
+
+
+class SettingsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ai_model: str | None = Field(default=None, max_length=100)
+    ai_zdr: bool | None = None
+    ai_only_mistral: bool | None = None
+    ai_consent: bool | None = None
+    retention_days: Annotated[int, Field(ge=0, le=3650)] | None = None
+    theme: Literal["dark", "light", "system"] | None = None
+
+
+class PasswordConfirm(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    password: str = Field(min_length=1, max_length=256)
+
+
+def _settings(ctx: Ctx) -> dict[str, Any]:
+    return DEFAULTS | ctx.store.get_settings()
+
+
+@router.get("/settings")
+def get_settings(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+    return _settings(ctx) | {"version": __version__, "demo": ctx.settings.demo_mode}
+
+
+@router.put("/settings")
+def update_settings(body: SettingsUpdate, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+    changes = body.model_dump(exclude_none=True)
+    if "ai_model" in changes:
+        try:
+            validate_model(changes["ai_model"])
+        except IntegrationError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from exc
+    if "ai_consent" in changes:
+        changes["ai_consent_at"] = int(datetime.now(UTC).timestamp()) if changes["ai_consent"] else None
+        ctx.store.audit("privacy.ai_consent_" + ("given" if changes["ai_consent"] else "withdrawn"))
+    if changes:
+        ctx.store.set_settings(changes)
+        ctx.store.audit("settings.updated", ",".join(sorted(changes))[:200])
+    return get_settings(ctx, _)
+
+
+async def _confirm(ctx: Ctx, request: Request, password: str) -> None:
+    ip = ip_of(request, ctx)
+    wait = ctx.throttle.retry_after(ip)
+    if wait:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, f"Bitte {wait} Sekunden warten.")
+    row = ctx.db.conn().execute("SELECT password_hash FROM app_user WHERE id = 1").fetchone()
+    if not await run_in_threadpool(verify_password, row["password_hash"] if row else None, password):
+        ctx.throttle.failure(ip)
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Passwort ist falsch.")
+    ctx.throttle.success(ip)
+
+
+@router.post("/privacy/export")
+async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSession) -> Response:
+    """Art. 15 / 20 GDPR – all personal data in a machine-readable format."""
+    await _confirm(ctx, request, body.password)
+
+    def collect() -> dict[str, Any]:
+        far_past, far_future = "1900-01-01", "2999-12-31"
+        acts = ctx.store.get_activities(0, 10**11)
+        return {
+            "exported_at": datetime.now(UTC).isoformat(),
+            "format": "forma-export-v1",
+            "profile": ctx.profile.effective(),
+            "settings": _settings(ctx),
+            "daily_metrics": ctx.store.get_daily_range(far_past, far_future),
+            "activities": [{"id": a.id, "source": a.source, "start_ts": a.start_ts, "linked_id": a.linked_id, **a.payload} for a in acts],
+            "body_measurements": ctx.store.get_body_range(far_past, far_future),
+            "coach_messages": ctx.store.get_coach_messages(limit=100_000),
+            "connections": {
+                "garmin": ctx.store.has_secret("garmin_tokens"),
+                "hevy": ctx.store.has_secret("hevy_api_key"),
+                "openrouter": ctx.store.has_secret("openrouter_api_key"),
+            },
+            "audit_log": ctx.store.get_audit(limit=2000),
+        }
+
+    data = await run_in_threadpool(collect)
+    ctx.store.audit("privacy.export")
+    filename = f"forma-export-{datetime.now(UTC).strftime('%Y%m%d')}.json"
+    return Response(
+        json.dumps(data, ensure_ascii=False, indent=1),
+        media_type="application/json",
+        headers={"content-disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+@router.post("/privacy/erase-health")
+async def erase_health(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSession) -> dict[str, bool]:
+    """Delete all synchronised health data and coach history; keeps account and connections."""
+    await _confirm(ctx, request, body.password)
+    if ctx.sync.is_running:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Bitte warten, bis die Synchronisation beendet ist.")
+    await run_in_threadpool(ctx.store.erase_health_data)
+    await run_in_threadpool(ctx.db.vacuum)
+    ctx.store.audit("privacy.health_data_erased")
+    return {"ok": True}
+
+
+@router.post("/privacy/erase-all")
+async def erase_all(body: PasswordConfirm, request: Request, response: Response, ctx: Ctx, _: AuthSession) -> dict[str, bool]:
+    """Art. 17 GDPR – irreversibly wipe everything and return to first-run state."""
+    await _confirm(ctx, request, body.password)
+    if ctx.sync.is_running:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Bitte warten, bis die Synchronisation beendet ist.")
+    await run_in_threadpool(ctx.store.erase_everything)
+    ctx.setup_code = SetupCode(ctx.settings.setup_code)
+    ctx.setup_code.announce()
+    response.delete_cookie(SESSION_COOKIE, path="/")
+    return {"ok": True}
+
+
+@router.get("/privacy/audit")
+def audit(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+    return {"events": ctx.store.get_audit(limit=200)}
