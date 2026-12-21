@@ -49,7 +49,7 @@
 | Bedrohung | Szenario | Gegenmaßnahme |
 |---|---|---|
 | **S**poofing | Jemand im LAN legt vor dem Besitzer ein Konto an | Setup-Code nur im Container-Log; Code-Versuche gebremst |
-| | Passwort-Raten | Argon2id, Login-Bremse pro Client und global, kein Benutzername zu erraten |
+| | Passwort-Raten | Argon2id, Login-Bremse pro Client und global (auch gegen gefälschte `X-Forwarded-For`-Adressen), kein Benutzername zu erraten |
 | | Session-Diebstahl über XSS | `HttpOnly`-Cookie, strikte CSP, kein `{@html}` |
 | **T**ampering | CSRF von einer fremden Seite | `SameSite=Strict` und CSRF-Header für alle API-Aufrufe |
 | | Manipulation der DB-Datei | AES-GCM mit Associated Data: veränderte oder vertauschte Datensätze fallen beim Entschlüsseln auf |

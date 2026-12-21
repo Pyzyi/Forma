@@ -320,7 +320,23 @@ class Store:
             "created_at": row["created_at"],
         }
 
+    def get_all_briefs(self) -> list[dict[str, Any]]:
+        rows = self.db.conn().execute("SELECT day, content_enc, model, created_at FROM coach_briefs ORDER BY day").fetchall()
+        return [
+            {
+                "day": r["day"],
+                "content": self.keys.data.decrypt_json(r["content_enc"], f"brief:{r['day']}"),
+                "model": r["model"],
+                "created_at": r["created_at"],
+            }
+            for r in rows
+        ]
+
     # -- sync state ------------------------------------------------------
+    def get_all_sync_state(self) -> dict[str, dict[str, Any]]:
+        rows = self.db.conn().execute("SELECT source, last_success, last_attempt, last_error, cursor FROM sync_state").fetchall()
+        return {r["source"]: {k: r[k] for k in ("last_success", "last_attempt", "last_error", "cursor")} for r in rows}
+
     def get_sync_state(self, source: str) -> dict[str, Any]:
         row = (
             self.db.conn()
@@ -378,8 +394,13 @@ class Store:
             n += c.execute("DELETE FROM coach_messages WHERE created_at < ?", (ts,)).rowcount
         return n
 
-    def erase_health_data(self) -> None:
+    def erase_health_data(self, profile_fields: tuple[str, ...] = ()) -> None:
+        """Delete measurements, training, coach history and the given profile
+        fields (both synced and manual values). Account, connections and
+        preferences stay."""
         with self.db.tx() as c:
+            for field in profile_fields:
+                c.execute("DELETE FROM profile WHERE field IN (?, ?)", (f"sync:{field}", f"manual:{field}"))
             for table in (
                 "daily_metrics",
                 "activities",

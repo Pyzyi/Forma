@@ -6,7 +6,8 @@
 #
 # Then open http://<server-ip>:8470 and finish the onboarding.
 # Data:  /DATA/AppData/forma/data   (encrypted secrets, health data)
-# Key:   /DATA/AppData/forma/keys   (master key – back it up SEPARATELY)
+# Key:   /DATA/AppData/forma/keys   (master key – back it up SEPARATELY and keep it
+#                                    out of AppData backups that also contain data/)
 
 name: forma
 
@@ -57,7 +58,9 @@ services:
       # Your hostname(s), comma separated, e.g. "forma.home.arpa,192.168.1.20".
       # Empty: IP addresses, localhost and .local/.lan/.home.arpa names only.
       FORMA_ALLOWED_HOSTS: ""
-      # Behind a TLS reverse proxy: its address/network, e.g. "172.16.0.0/12".
+      # Behind a TLS reverse proxy: its exact address, e.g. "172.18.0.5/32" – never a
+      # whole network, or clients could forge X-Forwarded-For. With a proxy, publish
+      # the port on 127.0.0.1 only ("127.0.0.1:8470:8080") or drop "ports:".
       FORMA_TRUSTED_PROXIES: ""
       FORMA_COOKIE_SECURE: auto
       FORMA_SYNC_INTERVAL_MINUTES: "120"

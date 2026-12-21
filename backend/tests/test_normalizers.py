@@ -297,7 +297,7 @@ def test_hevy_body() -> None:
 
 
 def test_privacy_block() -> None:
-    assert Privacy().provider_block() == {"data_collection": "deny", "allow_fallbacks": False, "zdr": True, "only": ["Mistral"]}
+    assert Privacy().provider_block() == {"data_collection": "deny", "allow_fallbacks": False, "zdr": True, "only": ["mistral"]}
     assert Privacy(zdr=False, only_mistral=False).provider_block() == {"data_collection": "deny", "allow_fallbacks": False}
 
 

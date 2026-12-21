@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -95,6 +97,20 @@ class SyncEngine:
         finally:
             self.status.running = False
             self.status.finished_at = now()
+            self._lock.release()
+
+    @contextmanager
+    def paused(self) -> Iterator[bool]:
+        """Hold the sync lock for the duration of the block (e.g. an erase).
+
+        Yields False – and does nothing – if a sync is running right now.
+        """
+        if not self._lock.acquire(blocking=False):
+            yield False
+            return
+        try:
+            yield True
+        finally:
             self._lock.release()
 
     @property

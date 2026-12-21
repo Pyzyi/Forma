@@ -60,6 +60,20 @@ FIELDS: dict[str, FieldSpec] = {
 REQUIRED_FOR_ONBOARDING = ("birth_date", "sex", "height_cm", "weight_kg", "experience_level", "goals", "days_per_week")
 
 
+# Profile fields that are health data (Art. 9 GDPR) and are removed together
+# with measurements by "Gesundheitsdaten löschen". Preferences (goals, tone …) stay.
+HEALTH_FIELDS: tuple[str, ...] = (
+    "weight_kg",
+    "body_fat_percent",
+    "max_hr",
+    "vo2max",
+    "lactate_threshold_hr",
+    "limitations",
+    "share_limitations_with_ai",
+    "target_weight_kg",
+)
+
+
 def validate_value(field: str, value: Any) -> Any:
     spec = FIELDS.get(field)
     if spec is None:

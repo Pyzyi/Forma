@@ -3,7 +3,7 @@
 Every request carries provider preferences that
 * only allow providers that do not train on prompts (``data_collection: deny``),
 * optionally require Zero Data Retention endpoints (``zdr: true``),
-* optionally pin the provider to Mistral AI itself (``only: ["Mistral"]``),
+* optionally pin the provider to Mistral AI itself (``only: ["mistral"]``),
 * forbid silent fallbacks to other providers (``allow_fallbacks: false``).
 
 No attribution headers (HTTP-Referer / X-Title) and no ``user`` identifier are
@@ -38,7 +38,7 @@ class Privacy:
         if self.zdr:
             block["zdr"] = True
         if self.only_mistral:
-            block["only"] = ["Mistral"]
+            block["only"] = ["mistral"]  # provider slug
         return block
 
 
@@ -73,6 +73,32 @@ def _json(raw: bytes) -> Any:
         return json.loads(raw)
     except ValueError as exc:
         raise IntegrationError("OpenRouter lieferte eine ungültige Antwort.") from exc
+
+
+def _sse_data(chunks: Iterator[bytes]) -> Iterator[str]:
+    """Yield the payload of each ``data:`` line of a server-sent event stream.
+
+    Bytes are counted as they arrive (not per line), so a huge line without a
+    newline or a slow drip cannot exceed the size or time budget.
+    """
+    deadline = time.monotonic() + STREAM_DEADLINE_S
+    received = 0
+    buf = b""
+    for chunk in chunks:
+        received += len(chunk)
+        if received > MAX_STREAM_BYTES or time.monotonic() > deadline:
+            raise IntegrationError("Die Antwort wurde wegen Länge oder Dauer abgebrochen.")
+        buf += chunk
+        *lines, buf = buf.split(b"\n")
+        yield from _data_lines(lines)
+    yield from _data_lines([buf])  # last line may lack a newline
+
+
+def _data_lines(lines: list[bytes]) -> Iterator[str]:
+    for raw in lines:
+        line = raw.rstrip(b"\r").decode("utf-8", errors="replace")
+        if line.startswith("data: "):  # everything else: SSE comments / keep-alives
+            yield line[6:].strip()
 
 
 class OpenRouterClient:
@@ -164,15 +190,7 @@ class OpenRouterClient:
                 if resp.status_code != 200:
                     resp.read()
                     raise _error_message(resp)
-                deadline = time.monotonic() + STREAM_DEADLINE_S
-                received = 0
-                for line in resp.iter_lines():
-                    received += len(line) + 1
-                    if received > MAX_STREAM_BYTES or time.monotonic() > deadline:
-                        raise IntegrationError("Die Antwort wurde wegen Länge oder Dauer abgebrochen.")
-                    if not line.startswith("data: "):
-                        continue  # SSE comments / keep-alives
-                    data = line[6:].strip()
+                for data in _sse_data(resp.iter_bytes()):
                     if data == "[DONE]":
                         return
                     try:

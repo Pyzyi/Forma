@@ -250,12 +250,27 @@ def test_throttle_backoff_is_capped(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_global_ceiling_does_not_lock_out_owner() -> None:
     t = LoginThrottle()
+    assert t.begin("192.168.1.20") == 0
+    t.success("192.168.1.20")  # the owner's device logged in before
     for i in range(LoginThrottle.GLOBAL_LIMIT):
         ip = f"203.0.113.{i}"
         assert t.begin(ip) == 0
         t.fail(ip)
     assert t.begin("203.0.113.1") > 0  # attacker addresses are blocked
-    assert t.begin("192.168.1.20") == 0  # a client without failures still gets in
+    assert t.begin("198.51.100.7") > 0  # fresh (e.g. spoofed) addresses get no free attempts either
+    assert t.begin("192.168.1.20") == 0  # a known device still gets in
+
+
+def test_throttle_evicts_oldest_entries_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(LoginThrottle, "MAX_TRACKED", 3)
+    t = LoginThrottle()
+    for _ in range(LoginThrottle.FREE_ATTEMPTS):
+        t.begin("10.0.0.1")
+    for ip in ("10.0.0.2", "10.0.0.3"):
+        t.begin(ip)
+    assert t.retry_after("10.0.0.1") > 0
+    t.begin("10.0.0.4")  # evicts 10.0.0.1 (least recently used), keeps the rest
+    assert "10.0.0.2" in t._failures and "10.0.0.4" in t._failures and "10.0.0.1" not in t._failures
 
 
 def test_throttle_groups_ipv6_by_prefix() -> None:
@@ -364,3 +379,14 @@ def test_validation_errors_do_not_echo_input(client: TestClient) -> None:
     r = client.post("/api/auth/login", json={"password": "", "unexpected": "SECRET-VALUE"})
     assert r.status_code == 422
     assert "SECRET-VALUE" not in r.text
+
+
+def test_bad_csrf_does_not_extend_session(client: TestClient, ctx: AppContext) -> None:
+    headers = do_setup(client)
+    with ctx.db.tx() as c:
+        c.execute("UPDATE sessions SET last_seen = last_seen - 3600")
+    before = ctx.db.conn().execute("SELECT last_seen FROM sessions").fetchone()[0]
+    assert client.get("/api/dashboard", headers={"x-csrf-token": "wrong"}).status_code == 403
+    assert ctx.db.conn().execute("SELECT last_seen FROM sessions").fetchone()[0] == before
+    assert client.get("/api/dashboard", headers=headers).status_code == 200
+    assert ctx.db.conn().execute("SELECT last_seen FROM sessions").fetchone()[0] > before

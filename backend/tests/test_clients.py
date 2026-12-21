@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -192,7 +192,7 @@ def test_openrouter_request_is_privacy_preserving() -> None:
         assert c.complete("mistralai/mistral-small", [{"role": "user", "content": "hi"}], Privacy()) == "ok"
     req = seen[0]
     body = json.loads(req.content)
-    assert body["provider"] == {"data_collection": "deny", "allow_fallbacks": False, "zdr": True, "only": ["Mistral"]}
+    assert body["provider"] == {"data_collection": "deny", "allow_fallbacks": False, "zdr": True, "only": ["mistral"]}
     assert "user" not in body
     assert "http-referer" not in req.headers and "x-title" not in req.headers
     assert req.headers["authorization"] == f"Bearer {OR_KEY}"
@@ -329,6 +329,28 @@ def test_openrouter_stream_is_capped() -> None:
     with pytest.raises(IntegrationError, match="abgebrochen"):
         for _ in client.stream("mistralai/mistral-medium-3.1", [{"role": "user", "content": "x"}], Privacy()):
             pass
+
+
+def test_sse_parser_caps_lines_without_newline() -> None:
+    from app.integrations import openrouter as mod
+
+    seen = [0]
+
+    def chunks() -> Iterator[bytes]:
+        while True:  # endless line without a newline
+            seen[0] += 1
+            yield b"x" * 65536
+
+    with pytest.raises(IntegrationError, match="abgebrochen"):
+        list(mod._sse_data(chunks()))
+    assert seen[0] * 65536 <= mod.MAX_STREAM_BYTES + 65536  # stopped at the budget, not at a newline
+
+
+def test_sse_parser_splits_lines_across_chunks() -> None:
+    from app.integrations import openrouter as mod
+
+    parts = [b"data: {\"a\"", b": 1}\r\n: keep-alive\n\nda", b"ta: [DONE]"]
+    assert list(mod._sse_data(iter(parts))) == ['{"a": 1}', "[DONE]"]
 
 
 def test_hevy_oversized_response_is_rejected() -> None:

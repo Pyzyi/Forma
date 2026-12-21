@@ -474,7 +474,7 @@
             </div>
             <label class="consent">
               <input type="checkbox" bind:checked={consent} />
-              <span class="small">Ich willige ausdrücklich ein, dass zusammengefasste Gesundheits- und Trainingsdaten zur Erstellung von Empfehlungen an OpenRouter und Mistral AI übermittelt werden (Art. 9 Abs. 2 lit. a DSGVO). Die Einwilligung kann ich jederzeit in den Einstellungen widerrufen.</span>
+              <span class="small">Ich willige ausdrücklich ein, dass Gesundheits- und Trainingsdaten (Alter, Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage, letzte Einheiten mit Übungen und Gewichten) sowie meine Chatnachrichten zur Erstellung von Empfehlungen an OpenRouter und Mistral AI übermittelt werden (Art. 9 Abs. 2 lit. a DSGVO). Die Einwilligung kann ich jederzeit in den Einstellungen widerrufen.</span>
             </label>
           {/if}
         </div>

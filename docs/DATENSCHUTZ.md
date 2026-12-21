@@ -23,7 +23,7 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 |---|---|
 | Rechtmäßigkeit und Transparenz | Onboarding erklärt jede Verbindung; „Geteilte Daten“ zeigt den exakten KI-Kontext vor dem Senden. |
 | Zweckbindung | Daten dienen nur der Anzeige und Auswertung für die nutzende Person; keine Weitergabe außer an den gewählten KI-Dienst. |
-| Datenminimierung | Kein GPS, keine Rohdaten-Streams; an den Coach gehen nur aggregierte Kennzahlen (14 Tage, letzte 12 Einheiten, Top-6-Bestwerte). Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
+| Datenminimierung | Kein GPS, keine Rohdaten-Streams. An den Coach geht ein begrenzter Auszug: Alter (nicht das Geburtsdatum), Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte), bis zu 12 Einheiten mit Übungsnamen, Gewichten, Wiederholungen und RPE, die Top-6-Bestwerte und die letzten 20 Chatnachrichten. Übungsnamen können selbst vergebene Freitexte aus Hevy sein. Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
 | Richtigkeit | Manuelle Korrekturen haben Vorrang vor synchronisierten Werten und lassen sich zurücksetzen. |
 | Speicherbegrenzung | Aufbewahrungsfrist einstellbar (1, 2 oder 5 Jahre, oder unbegrenzt; Standard 2 Jahre). Ältere Daten werden automatisch gelöscht. |
 | Integrität und Vertraulichkeit | AES-256-GCM für Inhalte, Argon2id, gehärteter Container; siehe [SECURITY.md](../SECURITY.md). |
@@ -49,9 +49,9 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 |---|---|
 | Auskunft, Art. 15 / Datenübertragbarkeit, Art. 20 | *Einstellungen → Datenschutz → Export*: vollständiger, maschinenlesbarer JSON-Export (nach erneuter Passworteingabe). |
 | Berichtigung, Art. 16 | Profil jederzeit änderbar; manuelle Werte überschreiben synchronisierte. |
-| Löschung, Art. 17 | „Gesundheitsdaten löschen“ (Konto und Verbindungen bleiben) oder „Alles löschen“ (inklusive Konto und Zugangsdaten, mit Schlüsselrotation). Beides erfordert Passwort und Bestätigungswort. |
+| Löschung, Art. 17 | „Gesundheitsdaten löschen“ (Messwerte, Trainings, Coach-Verlauf sowie die gesundheitsbezogenen Profilfelder wie Gewicht, Körperfett, VO2max, Herzfrequenzwerte und Einschränkungen; Konto, Verbindungen und Präferenzen bleiben) oder „Alles löschen“ (inklusive Konto und Zugangsdaten, mit Schlüsselrotation). Beides erfordert Passwort und Bestätigungswort. |
 | Widerruf, Art. 7 Abs. 3 | Einwilligung für den Coach jederzeit widerrufbar. |
-| Einschränkung, Art. 18 / Widerspruch, Art. 21 | Verbindungen lassen sich einzeln trennen; der Sync stoppt sofort. |
+| Einschränkung, Art. 18 / Widerspruch, Art. 21 | Verbindungen lassen sich einzeln trennen; danach werden keine Daten mehr abgerufen (ein gerade laufender Abgleich wird noch beendet). |
 
 Hinweis: Löschen in Forma entfernt die Daten *aus Forma*. Die Daten bei Garmin und Hevy bleiben davon unberührt und werden dort verwaltet.
 

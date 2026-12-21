@@ -125,10 +125,14 @@ class SessionManager:
         if ts - row["last_seen"] > self.idle_seconds or ts - row["created_at"] > self.absolute_seconds:
             self.revoke_hash(th)
             return None
-        if ts - row["last_seen"] > 60:  # limit write amplification
+        return Session(th, row["csrf_token"], row["created_at"], row["last_seen"])
+
+    def touch(self, session: Session) -> None:
+        """Extend the idle timeout – call only once the request is fully authenticated (CSRF ok)."""
+        ts = now()
+        if ts - session.last_seen > 60:  # limit write amplification
             with self.store.db.tx() as c:
-                c.execute("UPDATE sessions SET last_seen = ? WHERE token_hash = ?", (ts, th))
-        return Session(th, row["csrf_token"], row["created_at"], ts)
+                c.execute("UPDATE sessions SET last_seen = ? WHERE token_hash = ?", (ts, session.token_hash))
 
     def revoke(self, token: str) -> None:
         self.revoke_hash(_token_hash(token))
@@ -194,25 +198,29 @@ class LoginThrottle:
       ``success`` clears the counter again.
     * After 5 attempts without success a client must wait 2^(n-5) seconds
       (max 15 minutes).
-    * The global ceiling (many failures across all clients) only blocks
-      clients that have failed themselves, so an attacker cannot lock the
-      owner out of their own instance.
+    * The global ceiling (many failures across all clients within a minute)
+      blocks every client except those that logged in successfully before.
+      Spoofed or rotating client addresses therefore cannot multiply the free
+      attempts, while the owner's known devices are never locked out.
     """
 
     FREE_ATTEMPTS = 5
     MAX_DELAY = 15 * 60
     GLOBAL_WINDOW = 60
     GLOBAL_LIMIT = 30
+    MAX_TRACKED = 10_000
+    MAX_TRUSTED = 64
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._failures: dict[str, tuple[int, float]] = {}
         self._global: list[float] = []
+        self._trusted: dict[str, None] = {}  # clients with a past successful login (insertion-ordered)
 
     def _wait(self, key: str, t: float) -> int:
         self._global = [x for x in self._global if t - x < self.GLOBAL_WINDOW]
         count, last = self._failures.get(key, (0, 0.0))
-        if count > 0 and len(self._global) >= self.GLOBAL_LIMIT:
+        if key not in self._trusted and len(self._global) >= self.GLOBAL_LIMIT:
             return max(1, int(self.GLOBAL_WINDOW - (t - self._global[0]) + 0.999))
         if count < self.FREE_ATTEMPTS:
             return 0
@@ -235,10 +243,10 @@ class LoginThrottle:
             wait = self._wait(key, t)
             if wait:
                 return wait
-            count, _ = self._failures.get(key, (0, 0.0))
-            self._failures[key] = (count + 1, t)
-            if len(self._failures) > 10_000:  # bound memory
-                self._failures = {key: self._failures[key]}
+            count, _ = self._failures.pop(key, (0, 0.0))
+            self._failures[key] = (count + 1, t)  # re-inserted: dict order = least recently used first
+            while len(self._failures) > self.MAX_TRACKED:  # bound memory, evict the oldest entry only
+                del self._failures[next(iter(self._failures))]
             return 0
 
     def fail(self, client: str) -> None:
@@ -247,8 +255,13 @@ class LoginThrottle:
             self._global.append(time.monotonic())
 
     def success(self, client: str) -> None:
+        key = client_key(client)
         with self._lock:
-            self._failures.pop(client_key(client), None)
+            self._failures.pop(key, None)
+            self._trusted.pop(key, None)
+            self._trusted[key] = None
+            while len(self._trusted) > self.MAX_TRUSTED:
+                del self._trusted[next(iter(self._trusted))]
 
 
 class SetupCode:

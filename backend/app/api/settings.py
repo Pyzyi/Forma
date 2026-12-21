@@ -15,6 +15,7 @@ from ..core.auth import SetupCode
 from ..core.crypto import KeyRing, rotate_master_key
 from ..integrations.base import IntegrationError
 from ..integrations.openrouter import validate_model
+from ..services.profile import HEALTH_FIELDS
 from .auth import begin_attempt, check_password
 from .deps import AuthSession, Ctx, clear_session_cookies, ip_of
 
@@ -99,7 +100,10 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
             "daily_metrics": ctx.store.get_daily_range(far_past, far_future),
             "activities": [{"id": a.id, "source": a.source, "start_ts": a.start_ts, "linked_id": a.linked_id, **a.payload} for a in acts],
             "body_measurements": ctx.store.get_body_range(far_past, far_future),
+            "exercise_templates": ctx.store.get_templates(),
             "coach_messages": ctx.store.get_coach_messages(limit=100_000),
+            "coach_briefs": ctx.store.get_all_briefs(),
+            "sync_state": ctx.store.get_all_sync_state(),
             "connections": {
                 "garmin": ctx.store.has_secret("garmin_tokens"),
                 "hevy": ctx.store.has_secret("hevy_api_key"),
@@ -122,10 +126,16 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
 async def erase_health(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSession) -> dict[str, bool]:
     """Delete all synchronised health data and coach history; keeps account and connections."""
     await _confirm(ctx, request, body.password)
-    if ctx.sync.is_running:
+
+    def erase() -> bool:
+        with ctx.sync.paused() as ok:  # no sync may write while (or right after) we delete
+            if ok:
+                ctx.store.erase_health_data(HEALTH_FIELDS)
+                ctx.db.vacuum()
+            return ok
+
+    if not await run_in_threadpool(erase):
         raise HTTPException(status.HTTP_409_CONFLICT, "Bitte warten, bis die Synchronisation beendet ist.")
-    await run_in_threadpool(ctx.store.erase_health_data)
-    await run_in_threadpool(ctx.db.vacuum)
     ctx.store.audit("privacy.health_data_erased")
     return {"ok": True}
 
@@ -134,19 +144,29 @@ async def erase_health(body: PasswordConfirm, request: Request, ctx: Ctx, _: Aut
 async def erase_all(body: PasswordConfirm, request: Request, response: Response, ctx: Ctx, _: AuthSession) -> dict[str, bool]:
     """Art. 17 GDPR – irreversibly wipe everything and return to first-run state."""
     await _confirm(ctx, request, body.password)
-    if ctx.sync.is_running:
+
+    def erase() -> tuple[bool, bool]:
+        with ctx.sync.paused() as ok:
+            if not ok:
+                return False, False
+            ctx.store.erase_everything()
+            # Old copies of the database (backups, snapshots) must not stay
+            # decryptable with the key that is still on disk.
+            new_key = rotate_master_key(ctx.settings.key_file, ctx.settings.master_key_b64)
+            if new_key is not None:
+                ctx.store.keys = KeyRing(new_key)
+            ctx.store.write_key_check()
+            return True, new_key is not None
+
+    done, rotated = await run_in_threadpool(erase)
+    if not done:
         raise HTTPException(status.HTTP_409_CONFLICT, "Bitte warten, bis die Synchronisation beendet ist.")
-    await run_in_threadpool(ctx.store.erase_everything)
-    # Old copies of the database (backups, snapshots) must not stay decryptable
-    # with the key that is still on disk.
-    new_key = await run_in_threadpool(rotate_master_key, ctx.settings.key_file, ctx.settings.master_key_b64)
-    if new_key is not None:
-        ctx.store.keys = KeyRing(new_key)
-    ctx.store.write_key_check()
     ctx.setup_code = SetupCode(ctx.settings.setup_code)
     ctx.setup_code.announce()
     clear_session_cookies(response)
-    return {"ok": True}
+    # key_rotated is False when the key comes from FORMA_MASTER_KEY: the operator
+    # has to replace it, otherwise old backups stay decryptable.
+    return {"ok": True, "key_rotated": rotated}
 
 
 @router.get("/privacy/audit")

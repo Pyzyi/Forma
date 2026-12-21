@@ -120,7 +120,7 @@
       label="Einwilligung zur Übermittlung (Art. 9 DSGVO)"
       hint={settings.ai_consent
         ? `Erteilt am ${consentDate}. Widerruf jederzeit möglich – der Coach ist dann deaktiviert.`
-        : "Minimierte Gesundheitsdaten (ohne Namen, Geburtsdatum oder Kennungen) dürfen zur Beantwortung an Mistral AI übermittelt werden."}
+        : "Übermittelt werden: Alter, Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Stress, Schritte), die letzten Einheiten mit Übungen und Gewichten sowie deine Chatnachrichten – ohne Namen, Geburtsdatum oder Kennungen."}
       onchange={(v) => update({ ai_consent: v }, v ? "Einwilligung erteilt" : "Einwilligung widerrufen")}
     />
   </div>

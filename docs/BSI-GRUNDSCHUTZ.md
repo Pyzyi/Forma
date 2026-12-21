@@ -26,7 +26,7 @@ Diese Übersicht ordnet die Maßnahmen in Forma den einschlägigen Bausteinen de
 | Schutz vor CSRF/Clickjacking | CSRF-Header-Token, `SameSite=Strict`, `frame-ancestors 'none'`, `X-Frame-Options: DENY` | App |
 | Fehlerbehandlung | Generische Fehlermeldungen ohne Interna; keine Stacktraces an Clients | App |
 | Sicherheits-Header | CSP, `nosniff`, `no-referrer`, COOP/CORP, `Permissions-Policy`, HSTS optional | App |
-| Ressourcenbegrenzung | Größen- und Zeitlimits für externe Antworten, Begrenzung paralleler Hash-Berechnungen, KI-Rate-Limit | App |
+| Ressourcenbegrenzung | Größen- und Zeitlimits für Antworten von Hevy und OpenRouter, Begrenzung paralleler Hash-Berechnungen, KI-Rate-Limit | App |
 | Schutz vor DNS-Rebinding | Host-Validierung | App / Betrieb (`FORMA_ALLOWED_HOSTS`) |
 
 ## Container (SYS.1.6)
@@ -63,7 +63,7 @@ Diese Übersicht ordnet die Maßnahmen in Forma den einschlägigen Bausteinen de
 
 | Thema | Umsetzung | Verantwortung |
 |---|---|---|
-| Backup | Datenvolume ist eine SQLite-Datei; Inhalte verschlüsselt, daher auch für externe Backups geeignet | Betrieb |
+| Backup | Datenvolume ist eine SQLite-Datei mit verschlüsselten Inhalten. Für externe Backups geeignet, **sofern der Schlüssel nicht im selben Backup liegt** | Betrieb |
 | Wiederherstellung | Start nur mit passendem Schlüssel, sonst klare Fehlermeldung | App |
 | Datenschutz | Siehe [DATENSCHUTZ.md](DATENSCHUTZ.md) | App / Betrieb |
 

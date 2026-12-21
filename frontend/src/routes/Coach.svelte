@@ -226,7 +226,7 @@
 </div>
 
 <Modal bind:open={contextOpen} title="An die KI übermittelte Daten" wide>
-  <p class="muted small">Genau dieser Datenblock wird zusammen mit deiner Frage an das Modell gesendet. Keine Namen, kein Geburtsdatum, keine Geräte- oder Konto-Kennungen, keine GPS-Daten.</p>
+  <p class="muted small">Genau dieser Datenblock wird zusammen mit deiner Frage an das Modell gesendet, dazu die letzten 20 Nachrichten dieses Chats. Keine Namen, kein Geburtsdatum, keine Geräte- oder Konto-Kennungen, keine GPS-Daten.</p>
   {#if contextText === null}
     <div class="center"><Spinner size={22} /></div>
   {:else}

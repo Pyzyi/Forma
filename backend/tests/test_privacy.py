@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.context import AppContext
 from app.db.store import Store
+from app.services.profile import HEALTH_FIELDS
 
 from .conftest import PASSWORD, SETUP_CODE, Env, connect_all
 
@@ -78,6 +79,30 @@ def test_export_requires_password(client: TestClient, synced: dict[str, str]) ->
     assert HEVY_KEY not in r.text and OR_KEY not in r.text and "demo" not in json.dumps(data["connections"])
 
 
+def test_export_covers_every_table_with_personal_data(client: TestClient, ctx: AppContext, synced: dict[str, str]) -> None:
+    ctx.store.set_brief("2026-01-02", {"headline": "Test"}, "mistralai/x")
+    data = json.loads(client.post("/api/privacy/export", json={"password": PASSWORD}, headers=synced).content)
+    table_to_key = {
+        "profile": "profile",
+        "settings": "settings",
+        "daily_metrics": "daily_metrics",
+        "activities": "activities",
+        "body_measurements": "body_measurements",
+        "exercise_templates": "exercise_templates",
+        "coach_messages": "coach_messages",
+        "coach_briefs": "coach_briefs",
+        "sync_state": "sync_state",
+        "audit_log": "audit_log",
+        "secrets": "connections",  # presence only, never the values
+    }
+    # Not personal content: password hash, hashed session tokens, internal metadata.
+    internal = {"app_user", "sessions", "meta"}
+    tables = {r[0] for r in ctx.db.conn().execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")}
+    assert tables == set(table_to_key) | internal, "new table: decide whether it belongs in the export"
+    assert all(k in data for k in table_to_key.values())
+    assert data["coach_briefs"][-1]["content"] == {"headline": "Test"}
+
+
 def test_export_password_failures_are_throttled(client: TestClient, synced: dict[str, str]) -> None:
     for _ in range(5):
         client.post("/api/privacy/export", json={"password": "wrong password"}, headers=synced)
@@ -91,22 +116,35 @@ def test_erase_health(client: TestClient, ctx: AppContext, synced: dict[str, str
     conn = ctx.db.conn()
     for table in ("daily_metrics", "activities", "body_measurements", "coach_messages", "coach_briefs", "sync_state"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608
-    # Account, connections and profile survive.
+    # Account, connections and preferences survive; health fields of the profile do not.
     assert client.get("/api/dashboard", headers=synced).status_code == 200
     assert ctx.store.has_secret("hevy_api_key")
-    assert client.get("/api/profile", headers=synced).json()["fields"]["experience_level"]["value"] == "advanced"
+    fields = client.get("/api/profile", headers=synced).json()["fields"]
+    assert fields["experience_level"]["value"] == "advanced"
+    rows = set(ctx.store.get_profile())
+    for f in HEALTH_FIELDS:
+        assert f"manual:{f}" not in rows and f"sync:{f}" not in rows, f
 
 
 def test_erase_health_refused_while_syncing(client: TestClient, ctx: AppContext, synced: dict[str, str]) -> None:
     with ctx.sync._lock:
         r = client.post("/api/privacy/erase-health", json={"password": PASSWORD}, headers=synced)
+        assert client.post("/api/privacy/erase-all", json={"password": PASSWORD}, headers=synced).status_code == 409
     assert r.status_code == 409
+    assert ctx.store.has_secret("hevy_api_key")  # nothing was deleted
+
+
+def test_no_sync_can_start_during_erase(ctx: AppContext) -> None:
+    with ctx.sync.paused() as ok:
+        assert ok
+        assert ctx.sync.run() is False
 
 
 def test_erase_all_returns_to_setup(client: TestClient, ctx: AppContext, synced: dict[str, str], env: Env) -> None:
     old_key = env.key_file.read_bytes()
     r = client.post("/api/privacy/erase-all", json={"password": PASSWORD}, headers=synced)
     assert r.status_code == 200
+    assert r.json() == {"ok": True, "key_rotated": True}
     state = client.get("/api/auth/state", headers=synced).json()
     assert state["has_user"] is False and state["authenticated"] is False and state["onboarding_complete"] is False
     assert client.get("/api/dashboard").status_code == 401
@@ -129,11 +167,11 @@ def test_disconnect_removes_secret(client: TestClient, ctx: AppContext, synced: 
 
 
 def test_connection_errors(client: TestClient, auth: dict[str, str]) -> None:
-    r = client.post("/api/connections/garmin", json={"email": "a@b.de", "password": "wrong-password"}, headers=auth)
+    r = client.post("/api/connections/garmin", json={"email": "user@example.org", "password": "wrong-password"}, headers=auth)
     assert r.status_code == 400
     r = client.post("/api/connections/garmin", json={"email": "not-an-email", "password": "x"}, headers=auth)
     assert r.status_code == 422
-    r = client.post("/api/connections/garmin", json={"email": "mfa@b.de", "password": "x"}, headers=auth)
+    r = client.post("/api/connections/garmin", json={"email": "mfa@example.org", "password": "x"}, headers=auth)
     assert r.json() == {"status": "mfa_required", "ticket": "demo-ticket"}
     assert client.post("/api/connections/garmin/mfa", json={"ticket": "demo-ticket", "code": "000000"}, headers=auth).status_code == 400
     assert client.post("/api/connections/garmin/mfa", json={"ticket": "demo-ticket", "code": "abc"}, headers=auth).status_code == 422

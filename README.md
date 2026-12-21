@@ -31,9 +31,9 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel unter `/DAT
 
 | Thema | Empfehlung |
 |---|---|
-| **Schlüssel sichern** | `keys/master.key` **getrennt** von `data/` sichern. Ohne den Schlüssel sind die Daten nicht wiederherstellbar. Passt der Schlüssel nicht zur Datenbank, verweigert Forma den Start, statt Daten zu überschreiben. |
+| **Schlüssel sichern** | `keys/master.key` **getrennt** von `data/` sichern und aus normalen AppData-Backups ausnehmen (sonst liegt der Schlüssel neben den verschlüsselten Daten). Ohne den Schlüssel sind die Daten nicht wiederherstellbar. Passt der Schlüssel nicht zur Datenbank, verweigert Forma den Start, statt Daten zu überschreiben. |
 | **Hostname** | `FORMA_ALLOWED_HOSTS` auf den eigenen Hostnamen setzen (Schutz gegen DNS-Rebinding). Ohne Angabe sind nur IP-Adressen, `localhost` und `.local`/`.lan`/`.home.arpa` erlaubt. |
-| **HTTPS** | Für Zugriff außerhalb des Heimnetzes einen TLS-Reverse-Proxy vorschalten (z. B. Caddy, Traefik, Nginx Proxy Manager) und `FORMA_TRUSTED_PROXIES` setzen. Die App nicht ungeschützt ins Internet stellen; besser über VPN (WireGuard, Tailscale) zugreifen. |
+| **HTTPS** | Ohne Proxy läuft Forma per HTTP: Passwort und Daten gehen dann unverschlüsselt durchs Heimnetz. Besser einen TLS-Reverse-Proxy vorschalten (z. B. Caddy, Traefik, Nginx Proxy Manager), in `docker-compose.yml` den Port auf `127.0.0.1:8470:8080` beschränken bzw. nur das Proxy-Netz nutzen und `FORMA_TRUSTED_PROXIES` auf die **genaue Adresse des Proxys** (z. B. `172.18.0.5/32`) setzen, nicht auf ein ganzes Netz. Die App nicht ungeschützt ins Internet stellen; von unterwegs besser per VPN (WireGuard, Tailscale) zugreifen. |
 | **Zeitzone** | `TZ` setzen (Standard `Europe/Berlin`), damit Tageswerte dem richtigen Datum zugeordnet werden. |
 
 ## Konfiguration
@@ -41,13 +41,13 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel unter `/DAT
 | Variable | Standard | Bedeutung |
 |---|---|---|
 | `FORMA_ALLOWED_HOSTS` | *(leer)* | Erlaubte Hostnamen, kommagetrennt |
-| `FORMA_TRUSTED_PROXIES` | *(leer)* | Netze vertrauenswürdiger Reverse-Proxys (für `X-Forwarded-For`) |
+| `FORMA_TRUSTED_PROXIES` | *(leer)* | Adresse(n) des eigenen Reverse-Proxys (für `X-Forwarded-For`), möglichst als `/32` |
 | `FORMA_COOKIE_SECURE` | `auto` | `auto` setzt `Secure` bei HTTPS; `true` erzwingt es und aktiviert HSTS (nur hinter TLS-Proxy!) |
 | `FORMA_SYNC_INTERVAL_MINUTES` | `120` | Abstand der automatischen Synchronisation (15–1440) |
 | `FORMA_INITIAL_BACKFILL_DAYS` | `90` | Wie weit der erste Abgleich zurückreicht (7–365) |
 | `FORMA_SESSION_IDLE_MINUTES` | `720` | Abmeldung nach Inaktivität |
 | `FORMA_SESSION_ABSOLUTE_HOURS` | `168` | Maximale Sitzungsdauer |
-| `FORMA_MASTER_KEY` | *(leer)* | Alternativ zur Schlüsseldatei: Base64-Schlüssel (32 Byte), z. B. aus einem Secret-Store |
+| `FORMA_MASTER_KEY` | *(leer)* | Alternativ zur Schlüsseldatei: Base64-Schlüssel (32 Byte), z. B. aus einem Secret-Store. Wird bei „Alles löschen“ nicht automatisch rotiert, also danach selbst ersetzen. |
 | `FORMA_LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR` |
 | `FORMA_DEMO` | `false` | Demo-Modus mit synthetischen Daten, ohne externe Verbindungen |
 | `TZ` | `Europe/Berlin` | Zeitzone |
@@ -56,7 +56,7 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel unter `/DAT
 
 - **Verschlüsselung at rest**: Zugangsdaten *und* Gesundheitsdaten sind feldweise mit AES-256-GCM verschlüsselt (getrennte Schlüssel pro Zweck, gebunden an den Datensatz).
 - **Ein Konto, kein Fremdzugriff**: Argon2id-Passwörter, gehashte Sitzungs-Tokens, CSRF-Schutz, Login-Bremse und Host-Validierung. Dazu eine strikte Content Security Policy ohne Inline-Skripte und keine Drittanbieter-Ressourcen (Schrift und Diagramme sind selbst gehostet).
-- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach gehen ausschließlich aggregierte Kennzahlen, und nur nach Einwilligung nach Art. 9 DSGVO. OpenRouter wird mit `zdr`, `data_collection: deny` und `only: Mistral` aufgerufen.
+- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird mit `zdr`, `data_collection: deny` und `only: ["mistral"]` aufgerufen.
 - **Betroffenenrechte eingebaut**: Datenexport (JSON), Löschung der Gesundheitsdaten oder des gesamten Kontos (inkl. Schlüsselrotation), einstellbare Aufbewahrungsfrist und ein Audit-Log.
 - **Gehärteter Container**: kein Root, schreibgeschütztes Dateisystem, keine Capabilities, Speicher- und CPU-Limits, hash-verifizierte Abhängigkeiten.
 
@@ -68,8 +68,7 @@ Details: [Sicherheitskonzept](SECURITY.md) · [Architektur und Bedrohungsmodell]
 # Backend (Python 3.13)
 cd backend
 python -m venv .venv && . .venv/bin/activate
-pip install --require-hashes -r requirements.lock
-pip install pytest pytest-cov ruff mypy bandit pip-audit
+pip install --require-hashes -r requirements.lock -r requirements-dev.lock
 FORMA_DEMO=true FORMA_DATA_DIR=./data FORMA_KEY_FILE=./keys/master.key FORMA_STATIC_DIR=../frontend/dist python -m app
 
 # Frontend (Node 22)

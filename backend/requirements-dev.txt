@@ -1,0 +1,9 @@
+# Development and CI tools (pinned). Hash-locked in requirements-dev.lock:
+#   uv pip compile requirements-dev.txt --generate-hashes --python-version 3.13 -o requirements-dev.lock
+-c requirements.lock
+pytest==9.2.0
+pytest-cov==7.1.0
+ruff==0.17.8
+mypy==2.5.0
+bandit==1.9.4
+pip-audit==2.10.1
