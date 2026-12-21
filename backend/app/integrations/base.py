@@ -8,6 +8,7 @@ kept (data minimisation) – raw upstream payloads are never persisted.
 from __future__ import annotations
 
 import math
+from datetime import date
 from typing import Any
 
 
@@ -24,14 +25,11 @@ def num(value: Any, lo: float = -1e9, hi: float = 1e9) -> float | None:
     """Return a finite float within [lo, hi] or None."""
     if isinstance(value, bool) or value is None:
         return None
-    if isinstance(value, (int, float)):
+    if not isinstance(value, (int, float, str)):
+        return None
+    try:
         f = float(value)
-    elif isinstance(value, str):
-        try:
-            f = float(value)
-        except ValueError:
-            return None
-    else:
+    except (ValueError, OverflowError):  # e.g. "abc" or an int beyond float range
         return None
     if not math.isfinite(f) or f < lo or f > hi:
         return None
@@ -48,6 +46,27 @@ def text(value: Any, max_len: int = 200) -> str | None:
         return None
     cleaned = "".join(ch for ch in value if ch.isprintable()).strip()
     return cleaned[:max_len] or None
+
+
+def as_dict(value: Any) -> dict[str, Any]:
+    """``value`` if it is a dict, else an empty dict (upstream shapes are not trusted)."""
+    return value if isinstance(value, dict) else {}
+
+
+def as_list(value: Any) -> list[Any]:
+    """``value`` if it is a list, else an empty list."""
+    return value if isinstance(value, list) else []
+
+
+def day_str(value: Any) -> str | None:
+    """A valid ISO calendar date (YYYY-MM-DD) or None."""
+    s = text(value, 10)
+    if not s:
+        return None
+    try:
+        return date.fromisoformat(s).isoformat()
+    except ValueError:
+        return None
 
 
 def dig(obj: Any, *path: str | int) -> Any:

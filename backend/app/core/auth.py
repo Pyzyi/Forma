@@ -202,7 +202,8 @@ class SetupCode:
     """One-time code that authorises the very first account creation."""
 
     def __init__(self, preset: str | None) -> None:
-        self._code = preset or "-".join(secrets.token_hex(3).upper() for _ in range(3))
+        # Normalised like the candidate in ``matches`` so a lower-case preset still works.
+        self._code = (preset or "").strip().upper() or "-".join(secrets.token_hex(3).upper() for _ in range(3))
 
     def announce(self) -> None:
         bar = "=" * 60

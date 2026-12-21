@@ -87,8 +87,8 @@ class SyncEngine:
             if self.store.has_secret("hevy_api_key"):
                 self._guard("hevy", self._sync_hevy)
             self.status.phase = "link"
+            self._apply_retention()  # first, so no link points at a purged activity
             self._relink()
-            self._apply_retention()
             self.status.phase = "done"
             self.status.progress = 1.0
             return True
@@ -157,8 +157,10 @@ class SyncEngine:
             self.store.upsert_activity(aid, "garmin", start_ts, payload)
         for mid, day, payload in session.weighins(span_start, today.isoformat()):
             self.store.upsert_body(mid, day, "garmin", payload)
-        # Tokens may have been refreshed during the session – persist them again.
-        self.store.set_secret("garmin_tokens", session.export_tokens())
+        # Tokens may have been refreshed during the session – persist them again,
+        # unless the user disconnected Garmin while this sync was running.
+        if self.store.has_secret("garmin_tokens"):
+            self.store.set_secret("garmin_tokens", session.export_tokens())
 
     def _sync_hevy(self) -> None:
         self.status.phase = "hevy"
@@ -178,6 +180,9 @@ class SyncEngine:
                 updated, deleted = client.workout_events(cursor)
                 for wid in deleted:
                     self.store.delete_activity(wid)
+                # Deletion is final in Hevy – never resurrect a workout from an older "updated" event.
+                gone = set(deleted)
+                updated = [u for u in updated if u[0] not in gone]
             else:
                 updated = list(client.workouts())
             for wid, start_ts, payload in updated:
@@ -203,7 +208,7 @@ class SyncEngine:
 
     def _apply_retention(self) -> None:
         days = self.store.get_settings().get("retention_days", DEFAULT_RETENTION_DAYS)
-        if not isinstance(days, int) or days <= 0:
+        if isinstance(days, bool) or not isinstance(days, int) or days <= 0:
             return
         cutoff = date.today() - timedelta(days=days)
         removed = self.store.purge_before(cutoff.isoformat(), int(time.time()) - days * 86400)

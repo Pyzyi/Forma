@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from typing import Any, Protocol
 
-from .base import IntegrationError, dig, integer, num, prune, text
+from .base import IntegrationError, as_dict, as_list, day_str, dig, integer, num, prune, text
 
 log = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def normalize_profile(info: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def normalize_summary(s: dict[str, Any] | None) -> dict[str, Any]:
-    s = s or {}
+    s = as_dict(s)
     return prune(
         {
             "steps": integer(s.get("totalSteps"), 0, 300_000),
@@ -100,7 +100,7 @@ def _local_iso(ms: Any) -> str | None:
 
 
 def normalize_sleep(d: dict[str, Any] | None) -> dict[str, Any]:
-    dto = dig(d, "dailySleepDTO") or {}
+    dto = as_dict(dig(d, "dailySleepDTO"))
     return prune(
         {
             "total_s": integer(dto.get("sleepTimeSeconds"), 0, 86_400),
@@ -117,7 +117,7 @@ def normalize_sleep(d: dict[str, Any] | None) -> dict[str, Any]:
 
 
 def normalize_hrv(d: dict[str, Any] | None) -> dict[str, Any]:
-    s = dig(d, "hrvSummary") or {}
+    s = as_dict(dig(d, "hrvSummary"))
     status = text(s.get("status"), 20)
     return prune(
         {
@@ -148,7 +148,7 @@ def normalize_training_status(d: dict[str, Any] | None) -> dict[str, Any]:
         values = [v for v in devices.values() if isinstance(v, dict)]
         primary = [v for v in values if v.get("primaryTrainingDevice")]
         entry = (primary or values or [{}])[0]
-    load = entry.get("acuteTrainingLoadDTO") or {}
+    load = as_dict(entry.get("acuteTrainingLoadDTO"))
     phrase = text(entry.get("trainingStatusFeedbackPhrase"), 60)
     return prune(
         {
@@ -204,10 +204,10 @@ def normalize_activity(a: dict[str, Any]) -> tuple[str, int, dict[str, Any]] | N
 
 def normalize_weighins(d: dict[str, Any] | None) -> list[tuple[str, str, dict[str, Any]]]:
     out = []
-    for item in dig(d, "dateWeightList") or []:
+    for item in as_list(dig(d, "dateWeightList")):
         if not isinstance(item, dict):
             continue
-        day = text(item.get("calendarDate"), 10)
+        day = day_str(item.get("calendarDate"))
         weight = _kg(item.get("weight"))
         if not day or weight is None:
             continue

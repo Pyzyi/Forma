@@ -161,4 +161,7 @@ class Database:
 
     def vacuum(self) -> None:
         with self._write_lock:
-            self.conn().execute("VACUUM")
+            conn = self.conn()
+            conn.execute("VACUUM")
+            # Erased rows would otherwise survive as old frames in the -wal file.
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")

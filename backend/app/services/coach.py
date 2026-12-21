@@ -20,7 +20,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 from ..db.store import Store
-from ..integrations.base import IntegrationError, text
+from ..integrations.base import IntegrationError, as_list, text
 from ..integrations.openrouter import Privacy
 from .analytics import CARDIO_LABELS, Analytics, workout_metrics
 from .profile import ProfileService, age_from
@@ -206,7 +206,7 @@ class CoachService:
             raise IntegrationError("Das Modell lieferte kein gültiges Briefing.") from exc
         if not isinstance(data, dict):
             raise IntegrationError("Das Modell lieferte kein gültiges Briefing.")
-        focus = data.get("focus") if isinstance(data.get("focus"), list) else []
+        focus = as_list(data.get("focus"))
         brief = {
             "headline": text(data.get("headline"), 140),
             "status": text(data.get("status"), 600),

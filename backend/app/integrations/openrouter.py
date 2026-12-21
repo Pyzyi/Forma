@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 
-from .base import IntegrationError, integer, num, text
+from .base import IntegrationError, as_dict, as_list, dig, integer, num, text
 
 BASE_URL = "https://openrouter.ai/api/v1"
 API_KEY_RE = re.compile(r"^sk-or-[A-Za-z0-9_-]{16,200}$")
@@ -42,7 +42,7 @@ class Privacy:
 
 
 def validate_model(model: str) -> str:
-    if not MODEL_RE.match(model) or model.endswith(":free"):
+    if not MODEL_RE.fullmatch(model) or model.endswith(":free"):
         raise IntegrationError("Nur kostenpflichtige Mistral-Modelle (mistralai/…) sind erlaubt.")
     return model
 
@@ -62,9 +62,16 @@ def _error_message(resp: httpx.Response) -> IntegrationError:
     return IntegrationError(f"OpenRouter antwortete mit Status {resp.status_code}.")
 
 
+def _json(resp: httpx.Response) -> Any:
+    try:
+        return resp.json()
+    except ValueError as exc:
+        raise IntegrationError("OpenRouter lieferte eine ungültige Antwort.") from exc
+
+
 class OpenRouterClient:
     def __init__(self, api_key: str, transport: httpx.BaseTransport | None = None) -> None:
-        if not API_KEY_RE.match(api_key):
+        if not API_KEY_RE.fullmatch(api_key):
             raise IntegrationError("Der OpenRouter-API-Key hat ein ungültiges Format (sk-or-…).", auth=True)
         self._http = httpx.Client(
             base_url=BASE_URL,
@@ -98,12 +105,12 @@ class OpenRouterClient:
             raise IntegrationError("OpenRouter ist nicht erreichbar.") from exc
         if resp.status_code != 200:
             raise _error_message(resp)
-        models = []
-        for m in (resp.json() or {}).get("data") or []:
+        models: list[dict[str, Any]] = []
+        for m in as_list(as_dict(_json(resp)).get("data")):
             mid = text(m.get("id"), 100) if isinstance(m, dict) else None
-            if not mid or not MODEL_RE.match(mid) or mid.endswith(":free"):
+            if not mid or not MODEL_RE.fullmatch(mid) or mid.endswith(":free"):
                 continue
-            pricing = m.get("pricing") or {}
+            pricing = as_dict(m.get("pricing"))
             models.append(
                 {
                     "id": mid,
@@ -115,7 +122,7 @@ class OpenRouterClient:
                     "price_out": round((num(pricing.get("completion"), 0, 1) or 0) * 1e6, 3),
                 }
             )
-        models.sort(key=lambda x: x["created"], reverse=True)
+        models.sort(key=lambda x: int(x["created"]), reverse=True)
         return models
 
     def _body(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int, stream: bool) -> dict[str, Any]:
@@ -135,10 +142,10 @@ class OpenRouterClient:
             raise IntegrationError("OpenRouter ist nicht erreichbar.") from exc
         if resp.status_code != 200:
             raise _error_message(resp)
-        data = resp.json()
-        if isinstance(data, dict) and data.get("error"):
+        data = as_dict(_json(resp))
+        if data.get("error"):
             raise IntegrationError("Das Modell hat einen Fehler gemeldet.")
-        content = (((data.get("choices") or [{}])[0]).get("message") or {}).get("content")
+        content = dig(data, "choices", 0, "message", "content")
         if not isinstance(content, str):
             raise IntegrationError("Das Modell lieferte keine Antwort.")
         return content
@@ -157,12 +164,12 @@ class OpenRouterClient:
                     if data == "[DONE]":
                         return
                     try:
-                        chunk = json.loads(data)
+                        chunk = as_dict(json.loads(data))
                     except ValueError:
                         continue
                     if chunk.get("error"):
                         raise IntegrationError("Das Modell hat die Antwort abgebrochen.")
-                    delta = ((chunk.get("choices") or [{}])[0].get("delta") or {}).get("content")
+                    delta = dig(chunk, "choices", 0, "delta", "content")
                     if isinstance(delta, str) and delta:
                         yield delta
         except httpx.HTTPError as exc:

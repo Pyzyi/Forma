@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 
-from .base import IntegrationError, integer, num, prune, text
+from .base import IntegrationError, as_list, day_str, integer, num, prune, text
 
 BASE_URL = "https://api.hevyapp.com"
 API_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
@@ -26,8 +26,11 @@ def _ts(value: Any) -> int | None:
     if not s:
         return None
     try:
-        return int(datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp())
-    except ValueError:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:  # Hevy sends UTC; never interpret as server-local time
+            dt = dt.replace(tzinfo=UTC)
+        return int(dt.timestamp())
+    except (ValueError, OverflowError):
         return None
 
 
@@ -38,11 +41,11 @@ def normalize_workout(w: dict[str, Any]) -> tuple[str, int, dict[str, Any]] | No
     if not wid or start is None:
         return None
     exercises = []
-    for ex in w.get("exercises") or []:
+    for ex in as_list(w.get("exercises")):
         if not isinstance(ex, dict):
             continue
         sets = []
-        for s in ex.get("sets") or []:
+        for s in as_list(ex.get("sets")):
             if not isinstance(s, dict):
                 continue
             set_type = text(s.get("type"), 16) or "normal"
@@ -82,7 +85,7 @@ def normalize_template(t: dict[str, Any]) -> dict[str, Any] | None:
     tid = text(t.get("id"), 64)
     if not tid:
         return None
-    secondary = [m for m in (text(x, 30) for x in t.get("secondary_muscle_groups") or []) if m]
+    secondary = [m for m in (text(x, 30) for x in as_list(t.get("secondary_muscle_groups"))) if m]
     return prune(
         {
             "id": tid,
@@ -96,7 +99,7 @@ def normalize_template(t: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def normalize_body(m: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
-    day = text(m.get("date"), 10)
+    day = day_str(m.get("date"))
     weight = num(m.get("weight_kg"), 20, 400)
     if not day:
         return None
@@ -115,7 +118,7 @@ def normalize_body(m: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
 
 class HevyClient:
     def __init__(self, api_key: str, transport: httpx.BaseTransport | None = None) -> None:
-        if not API_KEY_RE.match(api_key):
+        if not API_KEY_RE.fullmatch(api_key):
             raise IntegrationError("Der Hevy-API-Key hat ein ungültiges Format.", auth=True)
         self._http = httpx.Client(
             base_url=BASE_URL,
@@ -163,7 +166,7 @@ class HevyClient:
             if not isinstance(items, list):
                 break
             yield from items
-            page_count = integer(data.get("page_count"), 0, MAX_PAGES) or 0
+            page_count = min(integer(data.get("page_count"), 0, 10**15) or 0, MAX_PAGES)
             if page >= page_count or not items:
                 break
             page += 1
