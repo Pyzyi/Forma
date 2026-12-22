@@ -6,14 +6,14 @@ export const SHARED_DATA =
   "Alter, Geschlecht, Größe, Gewicht, Körperfett, VO2max, Herzfrequenzgrenzen, Trainingsprofil und Ziele; " +
   "Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, Erholung); " +
   "bis zu 12 einzelne Einheiten mit Datum, Übungen, Gewichten, Distanz und Herzfrequenz; " +
-  "Trainingsbelastung der letzten 4 Wochen; Kraft-Bestwerte der letzten 8 Wochen; die letzten 20 Chatnachrichten; " +
+  "Trainingsbelastung der letzten 4 Wochen, Sätze pro Muskelgruppe; Kraft-Bestwerte der letzten 8 Wochen; die letzten 20 Chatnachrichten; " +
   "Einschränkungen nur bei gesonderter Freigabe";
 
 /** Sent only with its own permission (`ai_share_plan`). */
 export const PLAN_DATA = "dein Trainingsplan mit Routinennamen, geplanten Übungen, Sätzen und den zuletzt bewegten Gewichten";
 
 export const NOT_SHARED =
-  "Nicht übermittelt werden dein Name, Geburtsdatum, Geräte- oder Konto-Kennungen und GPS-Daten. " +
+  "Nicht übermittelt werden dein Name, Geburtsdatum, Geräte- oder Konto-Kennungen und GPS-Daten, ebenso wenig Blutwerte, Umfänge und Blutdruck; einzelne Befundzeilen gehen nur an die KI, wenn du sie selbst auswählst und abschickst. " +
   "Selbst vergebene Übungs- und Routinennamen aus Hevy gehen unverändert mit; Notizen aus Routinen speichert Forma gar nicht erst.";
 
 /** Who receives the data under the given privacy settings, and what they may keep. */

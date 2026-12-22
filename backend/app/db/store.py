@@ -30,6 +30,7 @@ _ENCRYPTED = (
     ("exercise_templates", "id", "payload_enc", "template"),
     ("routines", "id", "payload_enc", "routine"),
     ("training_plan", "id", "payload_enc", "plan"),
+    ("lab_reports", "id", "payload_enc", "lab"),
     ("coach_messages", "id", "content_enc", "coach"),
     ("coach_briefs", "day", "content_enc", "brief"),
 )
@@ -37,7 +38,18 @@ _ENCRYPTED = (
 SECRET_NAMES = frozenset({"garmin_api_key", "hevy_api_key", "openrouter_api_key"})
 
 # Audit-log retention (see Store.audit).
-AUDIT_ROUTINE_EVENTS = ("sync.manual", "profile.updated", "settings.updated", "plan.updated", "plan.deleted", "retention.purge")
+AUDIT_ROUTINE_EVENTS = (
+    "sync.manual",
+    "profile.updated",
+    "settings.updated",
+    "plan.updated",
+    "plan.deleted",
+    "retention.purge",
+    "body.saved",
+    "body.deleted",
+    "labs.read",
+    "labs.saved",
+)
 AUDIT_KEEP_ROUTINE = 300
 AUDIT_KEEP_FAILURES = 500
 AUDIT_KEEP_SECURITY = 2000
@@ -181,6 +193,11 @@ class Store:
             rows = self.db.conn().execute(sql).fetchall()
             readable = {r[key] for r, _ in self._open(rows, table, key, column, prefix)}
             out += [{"table": table, "id": str(r[key])} for r in rows if r[key] not in readable]
+        for r in self.db.conn().execute("SELECT report_id FROM lab_files").fetchall():  # one at a time: they are large
+            try:
+                self.get_lab_file(r["report_id"])
+            except DecryptionError:
+                out.append({"table": "lab_files", "id": r["report_id"]})
         return out
 
     # -- profile ---------------------------------------------------------
@@ -336,7 +353,9 @@ class Store:
     def upsert_body(self, measurement_id: str | None, day: str, source: str, payload: dict[str, Any]) -> None:
         """``measurement_id`` None: the source gave none, derive a stable one from the values."""
         if measurement_id is None:
-            measurement_id = f"{source}:{day}:h{self.keys.row_id(json.dumps([day, payload], sort_keys=True))}"
+            # Values added in 0.4.0 stay out, otherwise known weigh-ins would get a second id.
+            basis = {k: v for k, v in payload.items() if k not in ("water_percent", "muscle_mass_kg", "visceral_fat")}
+            measurement_id = f"{source}:{day}:h{self.keys.row_id(json.dumps([day, basis], sort_keys=True))}"
         blob = self.keys.data.encrypt_json(payload, f"body:{measurement_id}")
         with self.db.tx() as c:
             c.execute(
@@ -349,7 +368,7 @@ class Store:
         rows = (
             self.db.conn()
             .execute(
-                "SELECT id, day, source, payload_enc FROM body_measurements WHERE day BETWEEN ? AND ? ORDER BY day",
+                "SELECT id, day, source, payload_enc FROM body_measurements WHERE day BETWEEN ? AND ? ORDER BY day, id",
                 (start, end),
             )
             .fetchall()
@@ -357,8 +376,85 @@ class Store:
         result = []
         for r, item in self._open(rows, "body_measurements", "id", "payload_enc", "body"):
             item.update(day=r["day"], source=r["source"])
+            if r["source"] == "manual":
+                item["id"] = r["id"]
             result.append(item)
         return result
+
+    def delete_manual_body(self, measurement_id: str) -> bool:
+        """Only own entries: synced ones would come back with the next sync."""
+        with self.db.tx() as c:
+            gone = c.execute("DELETE FROM body_measurements WHERE id = ? AND source = 'manual'", (measurement_id,)).rowcount > 0
+        if gone:
+            self.db.checkpoint()
+        return gone
+
+    def has_manual_body(self, measurement_id: str) -> bool:
+        sql = "SELECT 1 FROM body_measurements WHERE id = ? AND source = 'manual'"
+        return self.db.conn().execute(sql, (measurement_id,)).fetchone() is not None
+
+    def count_manual_body(self) -> int:
+        return int(self.db.conn().execute("SELECT COUNT(*) FROM body_measurements WHERE source = 'manual'").fetchone()[0])
+
+    # -- laboratory reports ----------------------------------------------
+    def set_lab_report(self, report_id: str, day: str, payload: dict[str, Any]) -> None:
+        blob = self.keys.data.encrypt_json(payload, f"lab:{report_id}")
+        with self.db.tx() as c:
+            c.execute(
+                "INSERT INTO lab_reports(id, day, payload_enc) VALUES(?, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET day = excluded.day, payload_enc = excluded.payload_enc",
+                (report_id, day, blob),
+            )
+
+    def has_lab_report(self, report_id: str) -> bool:
+        return self.db.conn().execute("SELECT 1 FROM lab_reports WHERE id = ?", (report_id,)).fetchone() is not None
+
+    def count_lab_reports(self) -> int:
+        return int(self.db.conn().execute("SELECT COUNT(*) FROM lab_reports").fetchone()[0])
+
+    def get_lab_reports(self) -> list[dict[str, Any]]:
+        """Oldest first; ``file_size`` is None unless the PDF was kept."""
+        rows = (
+            self.db.conn()
+            .execute(
+                "SELECT r.id, r.day, r.payload_enc, f.size FROM lab_reports r LEFT JOIN lab_files f ON f.report_id = r.id ORDER BY r.day, r.id"
+            )
+            .fetchall()
+        )
+        return [
+            {"id": r["id"], "day": r["day"], "file_size": r["size"], **payload}
+            for r, payload in self._open(rows, "lab_reports", "id", "payload_enc", "lab")
+        ]
+
+    def delete_lab_report(self, report_id: str) -> bool:
+        with self.db.tx() as c:
+            c.execute("DELETE FROM lab_files WHERE report_id = ?", (report_id,))
+            n = c.execute("DELETE FROM lab_reports WHERE id = ?", (report_id,)).rowcount
+        self.db.checkpoint()
+        return n > 0
+
+    def set_lab_file(self, report_id: str, pdf: bytes) -> None:
+        blob = self.keys.data.encrypt(pdf, f"labfile:{report_id}")
+        with self.db.tx() as c:
+            c.execute(
+                "INSERT INTO lab_files(report_id, size, file_enc) VALUES(?, ?, ?) "
+                "ON CONFLICT(report_id) DO UPDATE SET size = excluded.size, file_enc = excluded.file_enc",
+                (report_id, len(pdf), blob),
+            )
+
+    def lab_files_size(self, without: str) -> int:
+        """Bytes of all kept PDFs except the one of report ``without``."""
+        sql = "SELECT COALESCE(SUM(size), 0) FROM lab_files WHERE report_id != ?"
+        return int(self.db.conn().execute(sql, (without,)).fetchone()[0])
+
+    def get_lab_file(self, report_id: str) -> bytes | None:
+        row = self.db.conn().execute("SELECT file_enc FROM lab_files WHERE report_id = ?", (report_id,)).fetchone()
+        return self.keys.data.decrypt(row["file_enc"], f"labfile:{report_id}") if row else None
+
+    def delete_lab_file(self, report_id: str) -> None:
+        with self.db.tx() as c:
+            c.execute("DELETE FROM lab_files WHERE report_id = ?", (report_id,))
+        self.db.checkpoint()
 
     # -- exercise templates ----------------------------------------------
     def upsert_templates(self, templates: list[dict[str, Any]]) -> None:
@@ -546,10 +642,12 @@ class Store:
         return n
 
     def purge_before(self, day: str, ts: int) -> int:
+        """Synced data and coach history. What the user entered (own measurements,
+        laboratory reports) cannot be fetched again and stays until they delete it."""
         with self.db.tx() as c:
             n = c.execute("DELETE FROM daily_metrics WHERE day < ?", (day,)).rowcount
             n += c.execute("DELETE FROM activities WHERE start_ts < ?", (ts,)).rowcount
-            n += c.execute("DELETE FROM body_measurements WHERE day < ?", (day,)).rowcount
+            n += c.execute("DELETE FROM body_measurements WHERE day < ? AND source != 'manual'", (day,)).rowcount
             n += c.execute("DELETE FROM coach_briefs WHERE day < ?", (day,)).rowcount
             n += c.execute("DELETE FROM coach_messages WHERE created_at < ?", (ts,)).rowcount
             c.execute("DELETE FROM ai_costs WHERE day < ?", (day,))
@@ -557,10 +655,17 @@ class Store:
             self.db.checkpoint()
         return n
 
+    def _erase_lab_files(self) -> None:
+        """One by one: deleting them together would need as much free disk space
+        again (write-ahead log) and could fail on a full disk."""
+        for row in self.db.conn().execute("SELECT report_id FROM lab_files").fetchall():
+            self.delete_lab_file(row["report_id"])
+
     def erase_health_data(self, profile_fields: tuple[str, ...] = ()) -> None:
         """Delete measurements, training, coach history and the given profile
         fields (both synced and manual values). Account, connections and
         preferences stay."""
+        self._erase_lab_files()
         with self.db.tx() as c:
             for field in profile_fields:
                 c.execute("DELETE FROM profile WHERE field IN (?, ?)", (f"sync:{field}", f"manual:{field}"))
@@ -572,6 +677,8 @@ class Store:
                 "exercise_templates",
                 "routines",
                 "training_plan",
+                "lab_files",
+                "lab_reports",
                 "coach_messages",
                 "coach_briefs",
                 "sync_state",
@@ -579,6 +686,7 @@ class Store:
                 c.execute(f"DELETE FROM {table}")  # noqa: S608  # nosec B608 - constant table names
 
     def erase_everything(self) -> None:
+        self._erase_lab_files()
         with self.db.tx() as c:
             for table in (
                 "daily_metrics",
@@ -588,6 +696,8 @@ class Store:
                 "exercise_templates",
                 "routines",
                 "training_plan",
+                "lab_files",
+                "lab_reports",
                 "coach_messages",
                 "coach_briefs",
                 "sync_state",

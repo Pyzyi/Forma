@@ -1,6 +1,6 @@
 // Tiny history-API router (no dependency).
 
-export const routes = ["/", "/day", "/metric", "/trends", "/training", "/coach", "/settings"] as const;
+export const routes = ["/", "/day", "/metric", "/trends", "/training", "/body", "/coach", "/settings"] as const;
 export type Route = (typeof routes)[number];
 
 function normalise(path: string): Route {

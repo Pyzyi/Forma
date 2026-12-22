@@ -93,6 +93,8 @@ def test_export_covers_every_table_with_personal_data(client: TestClient, ctx: A
         "exercise_templates": "exercise_templates",
         "routines": "routines",
         "training_plan": "training_plan",
+        "lab_reports": "lab_reports",
+        "lab_files": "lab_reports",  # size only; the PDF itself has its own download
         "coach_messages": "coach_messages",
         "coach_briefs": "coach_briefs",
         "sync_state": "sync_state",
@@ -118,7 +120,16 @@ def test_erase_health(client: TestClient, ctx: AppContext, synced: dict[str, str
     r = client.post("/api/privacy/erase-health", json={"password": PASSWORD}, headers=synced)
     assert r.status_code == 200
     conn = ctx.db.conn()
-    for table in ("daily_metrics", "activities", "body_measurements", "coach_messages", "coach_briefs", "intraday"):
+    for table in (
+        "daily_metrics",
+        "activities",
+        "body_measurements",
+        "coach_messages",
+        "coach_briefs",
+        "intraday",
+        "lab_reports",
+        "lab_files",
+    ):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608
     # Account, connections and preferences survive; health fields of the profile do not.
     assert client.get("/api/dashboard", headers=synced).status_code == 200
@@ -153,7 +164,18 @@ def test_erase_all_returns_to_setup(client: TestClient, ctx: AppContext, synced:
     assert state["has_user"] is False and state["authenticated"] is False and state["onboarding_complete"] is False
     assert client.get("/api/dashboard").status_code == 401
     conn = ctx.db.conn()
-    for table in ("secrets", "profile", "activities", "daily_metrics", "sessions", "settings", "app_user", "audit_log"):
+    for table in (
+        "secrets",
+        "profile",
+        "activities",
+        "daily_metrics",
+        "sessions",
+        "settings",
+        "app_user",
+        "audit_log",
+        "lab_reports",
+        "lab_files",
+    ):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608
     # The master key was rotated: old backups of the database no longer match it.
     assert env.key_file.read_bytes() != old_key

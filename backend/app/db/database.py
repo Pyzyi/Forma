@@ -148,6 +148,20 @@ MIGRATIONS: list[str] = [
         updated_at  INTEGER NOT NULL
     );
     """,
+    # 5: laboratory reports; the PDF is only stored if the user wants to keep it.
+    """
+    CREATE TABLE lab_reports (
+        id          TEXT    PRIMARY KEY,
+        day         TEXT    NOT NULL,
+        payload_enc BLOB    NOT NULL
+    );
+    CREATE INDEX ix_lab_day ON lab_reports(day);
+    CREATE TABLE lab_files (
+        report_id   TEXT    PRIMARY KEY REFERENCES lab_reports(id) ON DELETE CASCADE,
+        size        INTEGER NOT NULL,
+        file_enc    BLOB    NOT NULL
+    );
+    """,
 ]
 
 

@@ -180,6 +180,22 @@ def workout_metrics(payload: dict[str, Any]) -> dict[str, Any]:
     return {"tonnage_kg": round(tonnage), "work_sets": sets, "exercise_count": len(payload.get("exercises", [])), "best_e1rm": best}
 
 
+def by_day(rows: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """Measurements of one day as one record; per value the last one counts
+    (rows are ordered garmin, hevy, manual), so an own entry of the waist does
+    not hide the scale's weight."""
+    out: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        day = out.setdefault(r["day"], {})
+        day.update({k: v for k, v in r.items() if v is not None})
+    return out
+
+
+def entered_at(entry_id: str) -> int:
+    """Own entries carry the time they were made in the first 11 digits of their id (see body.py)."""
+    return int(entry_id.removeprefix("manual:")[:11], 16) // 1000
+
+
 class Analytics:
     def __init__(self, store: Store) -> None:
         self.store = store
@@ -189,18 +205,24 @@ class Analytics:
         return self.store.get_daily_range(start.isoformat(), end.isoformat())
 
     def latest_body(self) -> dict[str, Any] | None:
+        """Newest weight and newest body fat, each with its own source.
+
+        ``own`` holds when the user last entered each of them as a measurement:
+        such an entry replaces an older value typed into the profile."""
         today = date.today()
         rows = self.store.get_body_range((today - timedelta(days=365)).isoformat(), today.isoformat())
-        weighted = [r for r in rows if r.get("weight_kg") is not None]
-        if not weighted:
-            return None
-        latest = dict(weighted[-1])
-        fat = [r for r in rows if r.get("fat_percent") is not None]
-        if fat and latest.get("fat_percent") is None:
-            # Body fat from an older measurement keeps that measurement's source.
-            latest["fat_percent"] = fat[-1]["fat_percent"]
-            latest["fat_source"] = fat[-1].get("source")
-        return latest
+        if not all(any(r.get(k) is not None for r in rows) for k in ("weight_kg", "fat_percent")):
+            # Own entries never expire, however old they are.
+            older = self.store.get_body_range("1900-01-01", (today - timedelta(days=366)).isoformat())
+            rows = [r for r in older if r["source"] == "manual"] + rows
+        out: dict[str, Any] = {"own": {}}
+        for key, source in (("weight_kg", "source"), ("fat_percent", "fat_source")):
+            found = [r for r in rows if r.get(key) is not None]
+            if found:
+                out |= {key: found[-1][key], source: found[-1]["source"]}
+            if own := [r for r in found if r["source"] == "manual"]:
+                out["own"][key] = (own[-1]["day"], entered_at(own[-1]["id"]))
+        return out if "weight_kg" in out or "fat_percent" in out else None
 
     def _sleep_goal(self) -> float:
         rows = self.store.get_profile()
@@ -383,7 +405,7 @@ class Analytics:
         daily = self._daily(start, end)
         recovery = self.recovery_series(start, end)
         load = self._load_by_day(start, end)
-        body = {r["day"]: r for r in self.store.get_body_range(start.isoformat(), end.isoformat())}
+        body = by_day(self.store.get_body_range(start.isoformat(), end.isoformat()))
         labels = [(start + timedelta(days=i)).isoformat() for i in range(days)]
 
         def col(fn: Any) -> list[Any]:

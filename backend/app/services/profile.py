@@ -174,6 +174,9 @@ class ProfileService:
                     source_key = "source" if field == "weight_kg" else "fat_source"
                     synced_value = latest_body[key]
                     synced_source = latest_body.get(source_key) or latest_body.get("source", "garmin")
+                own = latest_body.get("own", {}).get(key)
+                if own and manual and own > (date.fromtimestamp(manual.updated_at).isoformat(), manual.updated_at):
+                    manual = None  # the later own measurement counts, not the older profile entry
             if manual is not None:
                 out[field] = {
                     "value": manual.value,

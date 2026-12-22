@@ -94,7 +94,7 @@ export interface AiCosts {
   error: string | null;
   days: string[];
   per_day: number[];
-  month: Record<"chat" | "brief", { requests: number; usd: number }>;
+  month: Record<"chat" | "brief" | "labs", { requests: number; usd: number }>;
   recorded: boolean;
 }
 
@@ -284,3 +284,34 @@ export interface SyncStatus {
   finished_at: number | null;
   errors: Record<string, string>;
 }
+
+export type BodyPoint = [day: string, value: number];
+export type FatMethod = "scale" | "caliper" | "dexa" | "tape";
+export type BodyEntry = { id: string; day: string; fat_method?: FatMethod; note?: string } & Partial<Record<BodyMetric, number>>;
+export type BodyMetric =
+  | "weight_kg" | "fat_percent" | "muscle_mass_kg" | "lean_mass_kg" | "water_percent" | "visceral_fat" | "systolic" | "diastolic" | "pulse" | GirthKey;
+export type GirthKey =
+  | "neck_cm" | "shoulder_cm" | "chest_cm" | "waist_cm" | "abdomen_cm" | "hips_cm" | "left_arm_cm" | "right_arm_cm" | "left_forearm_cm" | "right_forearm_cm"
+  | "left_thigh_cm" | "right_thigh_cm" | "left_calf_cm" | "right_calf_cm";
+export type BodyLatest = { day: string; value: number; delta: number | null; since: string | null; source: string | null };
+export type BodyData = {
+  start: string;
+  end: string;
+  series: Partial<Record<BodyMetric, BodyPoint[]>>;
+  trend: BodyPoint[];
+  rate_kg_week: number | null;
+  latest: Partial<Record<BodyMetric, BodyLatest>>;
+  fat: { method: FatMethod; day: string; value: number; points: BodyPoint[] }[];
+  fat_range: { low: number; high: number; methods: FatMethod[] } | null;
+  next_girth: string | null;
+  entries: BodyEntry[];
+};
+
+export type LabStatus = "low" | "in" | "high" | null;
+export type LabValue = { name: string; comparator: "<" | ">" | null; value: number; unit: string; ref_low: number | null; ref_high: number | null };
+export type LabReport = { id: string; day: string; note: string | null; file_size: number | null; values: LabValue[] };
+export type LabPoint = { day: string; report_id: string; value: number; comparator: "<" | ">" | null; ref_low: number | null; ref_high: number | null; status: LabStatus };
+export type LabItem = { key: string; name: string; about: string | null; unit: string; history: LabPoint[] };
+export type LabData = { reports: LabReport[]; groups: { id: string; label: string; items: LabItem[] }[] };
+export type LabFound = LabValue & { hint: string | null; line?: string };
+export type LabRead = { day: string | null; values: LabFound[]; open_lines: string[]; truncated: boolean };

@@ -37,6 +37,12 @@
     "privacy.ai_plan_withheld": "Trainingsplan nicht an den KI-Coach",
     "plan.updated": "Trainingsplan gespeichert",
     "plan.deleted": "Trainingsplan gelöscht",
+    "body.saved": "Körpermessung gespeichert",
+    "body.deleted": "Körpermessung gelöscht",
+    "labs.read": "Laborbefund ausgelesen",
+    "labs.saved": "Laborbefund gespeichert",
+    "labs.deleted": "Laborbefund gelöscht",
+    "privacy.labs_lines_sent": "Zeilen eines Befunds an die KI gesendet",
     "retention.purge": "Aufbewahrungsfrist angewendet",
     "settings.updated": "Einstellungen geändert",
     "profile.updated": "Profil geändert",
@@ -103,7 +109,7 @@
   <div class="frow">
     <div>
       <p class="small strong">Gesundheitsdaten automatisch löschen nach</p>
-      <p class="tiny faint">Ältere Tageswerte, Aktivitäten, Messungen und Coach-Nachrichten werden bei jeder Synchronisation entfernt (Speicherbegrenzung, Art. 5 DSGVO).</p>
+      <p class="tiny faint">Ältere Tageswerte, Aktivitäten, Messungen und Coach-Nachrichten werden bei jeder Synchronisation entfernt (Speicherbegrenzung, Art. 5 DSGVO). Selbst eingetragene Messungen und Laborbefunde bleiben, bis du sie löschst.</p>
     </div>
     <select class="select narrow" aria-label="Aufbewahrungsfrist" value={settings.retention_days} onchange={(e) => setRetention(Number(e.currentTarget.value))}>
       {#each RETENTION as r (r.value)}<option value={r.value}>{r.label}</option>{/each}
@@ -117,7 +123,7 @@
     <span class="ico"><Icon name="download" size={18} /></span>
     <div class="grow">
       <p class="small strong">Daten exportieren</p>
-      <p class="tiny faint">Alle gespeicherten Daten als JSON (Auskunft & Datenübertragbarkeit, Art. 15/20 DSGVO). Zugangsschlüssel sind nicht enthalten.</p>
+      <p class="tiny faint">Alle gespeicherten Daten als JSON (Auskunft & Datenübertragbarkeit, Art. 15/20 DSGVO). Nicht enthalten sind Zugangsschlüssel und aufbewahrte Befund-PDFs; die lädst du unter Körper → Blutwerte herunter.</p>
     </div>
     <button class="btn btn-sm" onclick={() => (exportOpen = true)}>Exportieren</button>
   </div>
@@ -125,7 +131,7 @@
     <span class="ico warn"><Icon name="database" size={18} /></span>
     <div class="grow">
       <p class="small strong">Gesundheitsdaten löschen</p>
-      <p class="tiny faint">Entfernt Messwerte, Trainings, Coach-Verlauf und gesundheitsbezogene Profilangaben. Konto, Verbindungen und Präferenzen bleiben erhalten.</p>
+      <p class="tiny faint">Entfernt alle Messwerte, Laborbefunde, Trainings, den Coach-Verlauf und gesundheitsbezogene Profilangaben. Konto, Verbindungen und Präferenzen bleiben erhalten.</p>
     </div>
     <button class="btn btn-sm btn-danger" onclick={() => (eraseHealthOpen = true)}>Löschen</button>
   </div>
@@ -166,7 +172,7 @@
 </PasswordPrompt>
 
 <PasswordPrompt bind:open={eraseHealthOpen} title="Gesundheitsdaten löschen?" action="Endgültig löschen" danger confirmWord="LÖSCHEN" onconfirm={eraseHealth}>
-  Alle synchronisierten Messwerte und Trainings, der Coach-Verlauf sowie gesundheitsbezogene Profilangaben (Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Zielgewicht, Einschränkungen) werden dauerhaft gelöscht. Konto, Verbindungen und Präferenzen bleiben. Bei der nächsten Synchronisation lädt Forma die Garmin-Daten der letzten Wochen (Erstabgleich-Zeitraum) und alle Hevy-Workouts erneut.
+  Alle Messwerte (auch selbst eingetragene), Laborbefunde samt PDFs, Trainings, Routinen, der Trainingsplan, der Coach-Verlauf sowie gesundheitsbezogene Profilangaben (Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Zielgewicht, Einschränkungen) werden dauerhaft gelöscht. Konto, Verbindungen und Präferenzen bleiben. Bei der nächsten Synchronisation lädt Forma die Garmin-Daten der letzten Wochen (Erstabgleich-Zeitraum) und alle Hevy-Workouts erneut. Selbst Eingetragenes und Laborbefunde lassen sich nicht wiederherstellen.
 </PasswordPrompt>
 
 <PasswordPrompt bind:open={eraseAllOpen} title="Instanz zurücksetzen?" action="Alles löschen" danger confirmWord="LÖSCHEN" onconfirm={eraseAll}>

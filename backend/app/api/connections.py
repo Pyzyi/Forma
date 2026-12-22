@@ -263,7 +263,7 @@ async def ai_costs(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     account, error = await run_in_threadpool(_account_usage, ctx)
     days = [(today - timedelta(days=_COST_DAYS - 1 - i)).isoformat() for i in range(_COST_DAYS)]
     per_day: dict[str, float] = dict.fromkeys(days, 0.0)
-    kinds = {k: {"requests": 0, "usd": 0.0} for k in ("chat", "brief")}
+    kinds = {k: {"requests": 0, "usd": 0.0} for k in ("chat", "brief", "labs")}
     for r in rows:
         if r["day"] in per_day:
             per_day[r["day"]] += r["usd"]

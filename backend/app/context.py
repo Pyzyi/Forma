@@ -13,7 +13,9 @@ from .db.database import Database
 from .db.store import Store
 from .integrations import Integrations
 from .services.analytics import Analytics
+from .services.body import BodyService
 from .services.coach import CoachService
+from .services.labs import LabService
 from .services.plan import PlanService
 from .services.profile import ProfileService
 from .services.sync import SyncEngine
@@ -33,6 +35,8 @@ class AppContext:
     analytics: Analytics
     profile: ProfileService
     plan: PlanService
+    body: BodyService
+    labs: LabService
     coach: CoachService
     ai_limiter: RateLimiter
     guard: WriteGuard
@@ -72,6 +76,8 @@ def build_context(settings: Settings) -> AppContext:
         analytics=analytics,
         profile=ProfileService(store),
         plan=PlanService(store),
+        body=BodyService(store),
+        labs=LabService(store),
         coach=CoachService(store, analytics),
         ai_limiter=RateLimiter(limit=20, window_s=60),
         guard=guard,

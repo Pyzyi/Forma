@@ -13,6 +13,7 @@
     zeroBased = false,
     labelFormat = shortDate,
     highlightLast = true,
+    dots = null,
   }: {
     values: (number | null)[];
     labels: string[];
@@ -25,6 +26,8 @@
     zeroBased?: boolean;
     labelFormat?: (label: string) => string;
     highlightLast?: boolean;
+    /** Single measurements behind a smoothed line, same length as ``values``. */
+    dots?: (number | null)[] | null;
   } = $props();
 
   const uid = $props.id();
@@ -43,6 +46,7 @@
 
   const ticks = $derived.by(() => {
     const pool = [...nums];
+    if (dots) pool.push(...dots.filter((v): v is number => typeof v === "number"));
     if (band) pool.push(band[0], band[1]);
     if (!pool.length) return [0, 1];
     let lo = zeroBased || kind === "bar" ? 0 : Math.min(...pool);
@@ -64,6 +68,9 @@
     for (let v = start; v <= hi + step * 0.999; v += step) out.push(Number(v.toFixed(6)));
     return out.length >= 2 ? out : [lo, hi];
   });
+  /** Decimals of the axis: as many as needed to tell the ticks apart. */
+  const axisDigits = $derived([0, 1, 2, 3, 4, 5].find((d) => ticks.every((t) => Math.abs(Number(t.toFixed(d)) - t) < 1e-9)) ?? 6);
+  const axisLabel = (t: number) => (Math.abs(t) >= 1e6 ? `${n(t / 1e6, 1)} Mio` : n(t, t % 1 === 0 && axisDigits < 2 ? 0 : axisDigits));
   const yLo = $derived(ticks[0]);
   const yHi = $derived(ticks[ticks.length - 1]);
 
@@ -111,7 +118,7 @@
     const idx: number[] = [];
     for (let i = 0; i < count; i += step) idx.push(i);
     if (idx[idx.length - 1] !== count - 1) {
-      if (count - 1 - idx[idx.length - 1] < step / 2) idx.pop();
+      if (count - 1 - idx[idx.length - 1] < step / 2 || ((count - 1 - idx[idx.length - 1]) * innerW) / (count - 1) < 84) idx.pop();
       idx.push(count - 1);
     }
     return idx;
@@ -126,7 +133,15 @@
     let i: number;
     if (kind === "bar") i = Math.floor((px - P.l) / slot);
     else i = Math.round(((px - P.l) / innerW) * (values.length - 1));
-    hover = Math.max(0, Math.min(values.length - 1, i));
+    i = Math.max(0, Math.min(values.length - 1, i));
+    if (sparse) {
+      // Between two measurements there is nothing to show: jump to the nearest one.
+      const at = i;
+      values.forEach((v, k) => {
+        if (typeof v === "number" && (typeof values[i] !== "number" || Math.abs(k - at) < Math.abs(i - at))) i = k;
+      });
+    }
+    hover = i;
   }
 
   const tipX = $derived(hover === null ? 0 : x(hover));
@@ -155,7 +170,7 @@
 
       {#each ticks as t (t)}
         <line x1={P.l} x2={P.l + innerW} y1={y(t)} y2={y(t)} class="grid" />
-        <text x={width - 4} y={y(t) + 4} text-anchor="end" class="axis num">{n(t, t % 1 === 0 ? 0 : 1)}</text>
+        <text x={width - 4} y={y(t) + 4} text-anchor="end" class="axis num">{axisLabel(t)}</text>
       {/each}
 
       {#if band}
@@ -179,7 +194,11 @@
       {:else}
         <path d={area} style:fill={`url(#g-${uid})`} />
         <path d={line} fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" style:stroke={color} />
-        {#if sparse}
+        {#if dots}
+          {#each dots as v, i (i)}
+            {#if typeof v === "number"}<circle cx={x(i)} cy={y(v)} r="2" class="raw" />{/if}
+          {/each}
+        {:else if sparse}
           {#each values as v, i (i)}
             {#if typeof v === "number" && i !== lastIdx}<circle cx={x(i)} cy={y(v)} r="2.5" style:fill={color} />{/if}
           {/each}
@@ -205,6 +224,7 @@
     {#if hover !== null}
       <div class="tip" style:left={`${tipLeft}px`}>
         <span class="tip-val num">{typeof values[hover] === "number" ? `${n(values[hover], digits)}${unit ? ` ${unit}` : ""}` : "keine Daten"}</span>
+        {#if dots && typeof dots[hover] === "number"}<span class="tip-label num">gemessen {n(dots[hover], digits)}{unit ? ` ${unit}` : ""}</span>{/if}
         <span class="tip-label">{labelFormat(labels[hover])}</span>
       </div>
     {/if}
@@ -238,6 +258,10 @@
   .cursor {
     stroke: var(--line-strong);
     stroke-width: 1;
+  }
+  .raw {
+    fill: var(--text-3);
+    opacity: 0.6;
   }
   .dot {
     stroke: var(--card);

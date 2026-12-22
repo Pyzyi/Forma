@@ -10,6 +10,7 @@
     footer,
   }: { open?: boolean; title: string; wide?: boolean; children: Snippet; footer?: Snippet } = $props();
 
+  const uid = $props.id();
   let dialog: HTMLDialogElement | undefined = $state();
 
   $effect(() => {
@@ -20,6 +21,7 @@
 </script>
 
 <dialog
+  aria-labelledby={uid}
   bind:this={dialog}
   onclose={() => (open = false)}
   onclick={(e) => {
@@ -28,7 +30,7 @@
   {#if open}
     <div class="inner">
       <header>
-        <h2 class="title">{title}</h2>
+        <h2 class="title" id={uid}>{title}</h2>
         <button class="icon-btn" type="button" aria-label="Schließen" onclick={() => (open = false)}><Icon name="x" /></button>
       </header>
       <div class="body">{@render children()}</div>

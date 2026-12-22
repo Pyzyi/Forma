@@ -162,6 +162,25 @@ def normalize_template(t: dict[str, Any]) -> dict[str, Any] | None:
     )
 
 
+# Hevy's names for circumferences (cm) → ours. Progress pictures are not fetched.
+GIRTHS = {
+    "neck_cm": "neck_cm",
+    "shoulder_cm": "shoulder_cm",
+    "chest_cm": "chest_cm",
+    "waist": "waist_cm",
+    "abdomen": "abdomen_cm",
+    "hips": "hips_cm",
+    "left_bicep_cm": "left_arm_cm",
+    "right_bicep_cm": "right_arm_cm",
+    "left_forearm_cm": "left_forearm_cm",
+    "right_forearm_cm": "right_forearm_cm",
+    "left_thigh": "left_thigh_cm",
+    "right_thigh": "right_thigh_cm",
+    "left_calf": "left_calf_cm",
+    "right_calf": "right_calf_cm",
+}
+
+
 def normalize_body(m: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
     day = day_str(m.get("date"))
     weight = num(m.get("weight_kg"), 20, 400)
@@ -172,7 +191,7 @@ def normalize_body(m: dict[str, Any]) -> tuple[str, str, dict[str, Any]] | None:
             "weight_kg": weight,
             "fat_percent": num(m.get("fat_percent"), 2, 70),
             "lean_mass_kg": num(m.get("lean_mass_kg"), 10, 300),
-            "waist_cm": num(m.get("waist"), 30, 250),
+            **{key: num(m.get(field), 10, 250) for field, key in GIRTHS.items()},
         }
     )
     if not payload:

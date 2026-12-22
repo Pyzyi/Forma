@@ -27,8 +27,11 @@ ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 RUN python -m venv /opt/venv
 COPY backend/requirements.lock /tmp/requirements.lock
 # --require-hashes: every wheel must match the hash recorded in the lock file.
-RUN /opt/venv/bin/pip install --require-hashes --only-binary=:all: -r /tmp/requirements.lock \
- && /opt/venv/bin/pip uninstall -y pip setuptools wheel 2>/dev/null || true
+# A failed install must fail the build; only the clean-up may be skipped.
+RUN --mount=type=secret,id=build_ca,required=false \
+    if [ -s /run/secrets/build_ca ]; then export PIP_CERT=/run/secrets/build_ca; fi; \
+    /opt/venv/bin/pip install --require-hashes --only-binary=:all: -r /tmp/requirements.lock \
+ && { /opt/venv/bin/pip uninstall -y pip setuptools wheel 2>/dev/null || true; }
 
 # ---------------------------------------------------------------- runtime
 FROM python:3.13-slim@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS runtime

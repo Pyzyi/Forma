@@ -54,7 +54,8 @@ function messageFrom(body: unknown, status: number): { message: string; fields: 
 
 async function raw(method: string, path: string, body?: unknown): Promise<Response> {
   const headers: Record<string, string> = { accept: "application/json" };
-  if (body !== undefined) headers["content-type"] = "application/json";
+  const file = body instanceof Blob;
+  if (body !== undefined) headers["content-type"] = file ? body.type : "application/json";
   if (csrfToken) headers["x-csrf-token"] = csrfToken;
   if (Date.now() - lastInput > IDLE_AFTER_MS) headers["x-background"] = "1";
   let res: Response;
@@ -62,7 +63,7 @@ async function raw(method: string, path: string, body?: unknown): Promise<Respon
     res = await fetch(path, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : file ? body : JSON.stringify(body),
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
@@ -94,9 +95,9 @@ export const post = <T>(path: string, body?: unknown) => api<T>("POST", path, bo
 export const put = <T>(path: string, body: unknown) => api<T>("PUT", path, body);
 export const del = <T>(path: string) => api<T>("DELETE", path);
 
-/** POST returning a file download (e.g. data export). */
+/** Saves the answer as a file: GET without a body, POST with one (e.g. data export). */
 export async function download(path: string, body: unknown, fallbackName: string): Promise<void> {
-  const res = await raw("POST", path, body);
+  const res = await raw(body === undefined ? "GET" : "POST", path, body);
   const blob = await res.blob();
   const cd = res.headers.get("content-disposition") ?? "";
   const match = /filename="([A-Za-z0-9._-]+)"/.exec(cd);

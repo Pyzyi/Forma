@@ -36,6 +36,7 @@ package ships its full license text in its `*.dist-info` folder inside the image
 | pycparser | 3.12 | BSD-3-Clause |
 | pydantic | 2.14.4 | MIT |
 | pydantic-core | 2.50.5 | MIT |
+| pypdf | 7.4.2 | BSD-3-Clause |
 | starlette | 1.11.2 | BSD-3-Clause |
 | typing-extensions | 4.16.0 | PSF-2.0 |
 | typing-inspection | 0.4.5 | MIT |

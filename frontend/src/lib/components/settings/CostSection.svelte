@@ -17,8 +17,8 @@
   const RESET = { daily: "pro Tag", weekly: "pro Woche", monthly: "pro Monat" } as const;
   const a = $derived(costs?.account ?? null);
   const used = $derived(a?.limit ? Math.min(100, Math.max(0, (((a.limit_remaining ?? a.limit) - a.limit) / -a.limit) * 100)) : null);
-  const requests = $derived(costs ? costs.month.chat.requests + costs.month.brief.requests : 0);
-  const spent = $derived(costs ? costs.month.chat.usd + costs.month.brief.usd : 0);
+  const requests = $derived(costs ? costs.month.chat.requests + costs.month.brief.requests + costs.month.labs.requests : 0);
+  const spent = $derived(costs ? costs.month.chat.usd + costs.month.brief.usd + costs.month.labs.usd : 0);
 </script>
 
 <section class="card">
@@ -48,6 +48,7 @@
       <ul>
         <li><span class="grow muted">Coach-Chat · {costs.month.chat.requests} {costs.month.chat.requests === 1 ? "Antwort" : "Antworten"}</span><strong class="num">{usd(costs.month.chat.usd)}</strong></li>
         <li><span class="grow muted">Tagesbriefing · {costs.month.brief.requests} ×</span><strong class="num">{usd(costs.month.brief.usd)}</strong></li>
+        {#if costs.month.labs.requests}<li><span class="grow muted">Laborbefunde · {costs.month.labs.requests} ×</span><strong class="num">{usd(costs.month.labs.usd)}</strong></li>{/if}
       </ul>
     {:else}
       <p class="muted small">Diagramm und Aufteilung erscheinen nach der ersten Anfrage an den Coach.</p>

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import threading
 import time
 from collections import deque
@@ -40,19 +41,29 @@ class BodySizeLimitMiddleware:
     responses use it to wait for the client to disconnect).
     """
 
-    def __init__(self, app: ASGIApp, max_bytes: int = 16 * 1024, read_timeout_s: float = 15.0) -> None:
+    def __init__(
+        self,
+        app: ASGIApp,
+        max_bytes: int = 16 * 1024,
+        read_timeout_s: float = 15.0,
+        larger: tuple[tuple[re.Pattern[str], int], ...] = (),
+    ) -> None:
+        """``larger``: paths (full match) that may receive more than ``max_bytes``."""
         self.app = app
         self.max_bytes = max_bytes
+        self.larger = larger
         self.read_timeout_s = read_timeout_s
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
+        path = str(scope.get("path", ""))
+        max_bytes = next((limit for pattern, limit in self.larger if pattern.fullmatch(path)), self.max_bytes)
         for k, v in scope.get("headers", []):
             if k == b"content-length":
                 try:
-                    too_big = int(v) > self.max_bytes
+                    too_big = int(v) > max_bytes
                 except ValueError:
                     too_big = True
                 if too_big:
@@ -71,7 +82,7 @@ class BodySizeLimitMiddleware:
                 raise _StalledError from None
             if message["type"] == "http.request":
                 received += len(message.get("body", b""))
-                if received > self.max_bytes:
+                if received > max_bytes:
                     raise _TooLargeError
                 body_done = not message.get("more_body", False)
             else:

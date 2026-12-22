@@ -16,6 +16,7 @@
   import Metric from "./routes/Metric.svelte";
   import Trends from "./routes/Trends.svelte";
   import Training from "./routes/Training.svelte";
+  import Body from "./routes/Body.svelte";
   import Coach from "./routes/Coach.svelte";
   import SettingsPage from "./routes/Settings.svelte";
 
@@ -23,6 +24,7 @@
     { href: "/", label: "Heute", icon: "today" },
     { href: "/trends", label: "Trends", icon: "trends" },
     { href: "/training", label: "Training", icon: "training" },
+    { href: "/body", label: "Körper", icon: "body" },
     { href: "/coach", label: "Coach", icon: "coach" },
     { href: "/settings", label: "Einstellungen", icon: "settings" },
   ] as const;
@@ -122,6 +124,7 @@
           {:else if router.path === "/metric"}<Metric />
           {:else if router.path === "/trends"}<Trends />
           {:else if router.path === "/training"}<Training />
+          {:else if router.path === "/body"}<Body />
           {:else if router.path === "/coach"}<Coach />
           {:else if router.path === "/settings"}<SettingsPage />
           {/if}
@@ -247,7 +250,7 @@
     }
     .tabbar {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(6, minmax(0, 1fr));
       position: fixed;
       left: 0;
       right: 0;

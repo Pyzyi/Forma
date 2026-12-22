@@ -5,8 +5,10 @@ They never touch the network. All values are generated – no real person's data
 
 from __future__ import annotations
 
+import json
 import math
 import random
+import re
 import time
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
@@ -387,8 +389,13 @@ class FakeHevyClient:
         ]
 
     def body_measurements(self) -> list[tuple[str, str, dict[str, Any]]]:
-        d = date.today() - timedelta(days=3)
-        return [(f"hevy:{d}", d.isoformat(), {"weight_kg": 81.2, "waist_cm": 84.0})]
+        out = []
+        for i in range(6):  # every two weeks, newest three days ago
+            d = date.today() - timedelta(days=3 + 14 * i)
+            girths = {"waist_cm": 84.0 + 0.4 * i, "abdomen_cm": 86.5 + 0.5 * i, "chest_cm": 104.5 - 0.1 * i, "neck_cm": 38.5}
+            limbs = {"left_arm_cm": 36.8 - 0.1 * i, "right_arm_cm": 37.2 - 0.1 * i, "left_thigh_cm": 59.0, "right_thigh_cm": 59.5}
+            out.append((f"hevy:{d}", d.isoformat(), {k: round(v, 1) for k, v in ({"weight_kg": 81.2 + 0.2 * i} | girths | limbs).items()}))
+        return out
 
 
 class FakeOpenRouterClient:
@@ -440,8 +447,21 @@ class FakeOpenRouterClient:
         '"focus": ["Mindestens 7,5 h Schlaf anpeilen", "Protein ≈ 1,8 g/kg über den Tag verteilen", "Nach dem Training 10 Minuten locker auslaufen"]}'
     )
 
+    @staticmethod
+    def _assign(numbered: str) -> str:
+        """First number of each line as its result, enough for the demo."""
+        values = []
+        for line in numbered.splitlines():
+            no, _, rest = line.partition(": ")
+            if m := re.search(r"(?<![\w.,])\d+(?:[.,]\d+)?", rest):
+                name = rest[: m.start()].strip(" .:<>") or "Laborwert"
+                values.append({"line": int(no), "name": name, "value": float(m[0].replace(",", ".")), "unit": ""})
+        return json.dumps({"values": values})
+
     def complete(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 900) -> str:
         self.last_cost = 0.0231
+        if messages and "Laborbefund" in messages[0]["content"]:
+            return self._assign(messages[-1]["content"])
         return self._BRIEF
 
     def stream(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 1200) -> Iterator[str]:

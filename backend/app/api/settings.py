@@ -128,6 +128,7 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
             "exercise_templates": ctx.store.get_templates(),
             "routines": ctx.store.get_routines(),
             "training_plan": ctx.store.get_plan(),
+            "lab_reports": ctx.store.get_lab_reports(),
             "coach_messages": ctx.store.get_coach_messages(limit=100_000),
             "coach_briefs": ctx.store.get_all_briefs(),
             "sync_state": ctx.store.get_all_sync_state(),
@@ -141,7 +142,8 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
             "known_devices": ctx.devices.list(),
             "audit_log": ctx.store.get_audit(limit=AUDIT_KEEP_TOTAL),
             "damaged_records": ctx.store.damaged_records(),
-            "notes": "Nicht enthalten: Passwort-Hash, Sitzungs- und Geräte-Tokens, API-Schlüssel.",
+            "notes": "Nicht enthalten: Passwort-Hash, Sitzungs- und Geräte-Tokens, API-Schlüssel. "
+            "Aufbewahrte Laborbefunde (file_size) lassen sich unter Körper → Blutwerte als PDF herunterladen.",
         }
 
     def build() -> bytes:

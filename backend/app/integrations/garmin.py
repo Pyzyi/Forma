@@ -63,13 +63,13 @@ STRENGTH_TYPES = {"strength_training", "indoor_strength", "hiit", "fitness_equip
 # ---------------------------------------------------------------------------
 
 
-def _kg(value: Any) -> float | None:
+def _kg(value: Any, lowest: float = 20) -> float | None:
     """Weight in kilograms; older Garmin endpoints reported grams."""
     v = num(value, 0, 500_000)
     if v is None or v == 0:
         return None
     kg = v / 1000 if v > 500 else v
-    return round(kg, 2) if 20 <= kg <= 400 else None
+    return round(kg, 2) if lowest <= kg <= 400 else None
 
 
 def _ms_to_s(value: Any) -> int | None:
@@ -260,6 +260,10 @@ def normalize_weighins(items: Any) -> list[tuple[str | None, str, dict[str, Any]
                 "weight_kg": weight,
                 "fat_percent": num(item.get("bodyFat"), 2, 70),
                 "bmi": num(item.get("bmi"), 10, 80),
+                # Only scales that measure body composition deliver these.
+                "water_percent": num(item.get("bodyWater"), 20, 80),
+                "muscle_mass_kg": _kg(item.get("muscleMass"), 5),
+                "visceral_fat": num(item.get("visceralFat"), 1, 60),
             }
         )
         sample = integer(item.get("samplePk") or item.get("timestampGMT"), 0, 10**15)

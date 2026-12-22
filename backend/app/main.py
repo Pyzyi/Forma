@@ -18,7 +18,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.staticfiles import StaticFiles
 
 from . import __version__
-from .api import auth, coach, connections, data, profile
+from .api import auth, body, coach, connections, data, labs, profile
 from .api import settings as settings_api
 from .config import Settings, load_settings
 from .context import AppContext, build_context
@@ -122,7 +122,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         headers["cache-control"] = "no-store"
         return JSONResponse({"detail": "Interner Fehler."}, status_code=500, headers=headers)
 
-    for module in (auth, connections, profile, data, coach, settings_api):
+    for module in (auth, connections, profile, data, body, labs, coach, settings_api):
         app.include_router(module.router)
 
     @app.get("/healthz", include_in_schema=False)
@@ -135,7 +135,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     _mount_frontend(app, settings.static_dir)
 
-    app.add_middleware(BodySizeLimitMiddleware, max_bytes=16 * 1024, read_timeout_s=15.0)
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=16 * 1024, read_timeout_s=15.0, larger=labs.BODY_LIMITS)
     app.add_middleware(_SelectiveGZip)  # type: ignore[arg-type]
     app.add_middleware(SecurityHeadersMiddleware, hsts=settings.cookie_secure == "true")
     app.add_middleware(HostValidationMiddleware, allowed_hosts=settings.allowed_hosts)
