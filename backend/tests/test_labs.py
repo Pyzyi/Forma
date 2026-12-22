@@ -316,7 +316,7 @@ def test_broken_and_hostile_files() -> None:
 
 
 def test_scan_and_password() -> None:
-    with pytest.raises(PdfError, match="nur ein Bild"):
+    with pytest.raises(PdfError, match="keinen lesbaren Text"):
         read_pdf(make_pdf([[]]))
     import io
 

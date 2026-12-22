@@ -116,15 +116,17 @@ _BY_GROUP = re.compile(r"\b(?:m|w|männer|frauen|männl\w*|weibl\w*|jahre?n?|\w+
 _GLUED = re.compile(r"(?<=\d)(?=(?:[mµunpk]?g|[mµunp]?mol|m?I?[UE])/|%|fl\b|pg\b)", re.I)
 
 _OTHER_SAMPLE = re.compile(
-    r"\W*(?:(?:material|probe|untersuchung\w*)\s*:?\s*(?:(?:im|aus)\s+)?)?(?:\d+\s*-?\s*h?\W*)?(?:\w*(?P<Urin>urin)\w*|(?P<Harn>harn)(?!stoff|säure)\w*|(?P<U>u)-status"
+    r"\W*(?:(?:material|probe|befund|untersuchung\w*)\s*:?\s*(?:(?:im|aus)\s+)?|[^\W\d][\w ]{0,25}\s(?:im|aus)\s+(?:dem\s+)?)?(?:\d+\s*-?\s*h?\W*)?(?:\w*(?P<Urin>urin)\w*|(?P<Harn>harn)(?!stoff|säure)\w*|(?P<U>u)-status"
     r"|(?P<Liquor>liquor)\w*|(?P<Stuhl>stuhl)\w*|(?P<Speichel>speichel)\w*)\b",
     re.I,
 )
 _NEW_SECTION = re.compile(
     r"\W*(?:(?:material|probe)\s*:?\s*)?(?:klinische chemie|hämatologie|(?:\w+\s+)?\w*blutbild|serum|plasma|\w*blut|gerinnung|hormone|schilddrüse|immunologie|vitamine|elektrolyte|fettstoffwechsel"
-    r"|eisenstoffwechsel|stoffwechsel|lipide|blutfette|enzyme|tumormarker|nieren?\w*|leber\w*|edta\S*|spurenelemente|proteine|allergie|entzündung\w*|diabetes)\b",
+    r"|eisenstoffwechsel|stoffwechsel|lipide|blutfette|enzyme|tumormarker|nieren?(?!epithel)\w*|leber\w*|edta\S*|spurenelemente|proteine|allergie|entzündung\w*|diabetes)\b",
     re.I,
 )
+# A digit the reader could not make out: “4,?”, “4,O”, “6 ,1”.
+_HALF_NUMBER = re.compile(r"\d[.,](?!\d)|\d\s+[.,]\s*\d|\d\s?[?…]")
 _WRAPPED = re.compile(r"\S.{0,30}(?<=\S)[-/]|(?:freies|direktes|indirektes|bioverfügbares|ionisiertes|aktives)", re.I)
 
 _TAKEN = r"(?:proben?|blut|material)?(?:entnahme|abnahme|entnommen)\w*"
@@ -295,6 +297,8 @@ def parse_line(raw: str, previous: bool = False, range_first: bool = False) -> d
         marker = None
     if unit == "G/l" and marker in ("hemoglobin", "mchc", "albumin", "protein"):
         unit = "g/l"  # printed in capitals: grams, not giga
+    if _HALF_NUMBER.search(split[1]) or re.search(r"[\\{}]|&#?\w+;", raw):
+        hint = "Nicht vollständig lesbar"
     if hint is None:
         others = [p for p in plain if p is not value]
         top = high if high is not None else low
@@ -383,6 +387,19 @@ def _add_hint(row: dict[str, Any], hint: str) -> None:
     row["hint"] = row["hint"] or hint
 
 
+def _section(text: str) -> str | None:
+    """“Urin” etc. if another kind of sample starts here, “” for blood again, None if no heading."""
+    first, *others = re.split(r"\s{2,}", text)
+    if _PENDING.search(text) or "+" in text:  # a result in words: “Blut  negativ” within a urine test
+        return None
+    if len(first) <= 45 and (m := _OTHER_SAMPLE.match(first)):
+        sample = next(k for k, v in m.groupdict().items() if v)
+        return "Urin" if sample in ("Harn", "U") else sample
+    if len(first) <= 60 and _NEW_SECTION.match(first) and {w.lower() for x in others for w in re.findall(r"\w+", x)} <= _COLUMNS:
+        return ""
+    return None
+
+
 def parse(lines: list[str]) -> dict[str, Any]:
     lines = [x.translate(_DASHES) for x in lines]
     person = _person(lines)
@@ -401,11 +418,8 @@ def parse(lines: list[str]) -> dict[str, Any]:
             continue
         row = parse_line(line, previous, range_first) if re.search(r"\d", line) else None
         if row is None:
-            if len(text) <= 45 and (m := _OTHER_SAMPLE.match(text)):
-                sample = next(k for k, v in m.groupdict().items() if v)
-                sample = "Urin" if sample in ("Harn", "U") else sample
-            elif len(text) <= 60 and _NEW_SECTION.match(text):
-                sample = ""
+            if (section := _section(text)) is not None:
+                sample = section
             elif after_row and re.match(r"\W*(?:männer|frauen|männl|weibl|[mw]\s*:)", text, re.I) and re.search(r"\d", text):
                 _add_hint(values[-1], "Mehrere Referenzbereiche")
                 continue

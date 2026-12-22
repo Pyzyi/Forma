@@ -9,7 +9,7 @@
   import Spinner from "../Spinner.svelte";
   import Toggle from "../Toggle.svelte";
 
-  let { report, read, file, oncancel, onsaved }: { report?: LabReport; read?: LabRead; file?: File; oncancel: () => void; onsaved: () => void } = $props();
+  let { report, read, file, cuts, oncancel, onsaved }: { report?: LabReport; read?: LabRead; file?: File; cuts?: string[]; oncancel: () => void; onsaved: () => void } = $props();
 
   type Row = { id: number; name: string; value: string; unit: string; low: string; high: string; hint: string | null };
   let nextId = 0;
@@ -131,7 +131,7 @@
   }
 </script>
 
-<form class="stack" bind:this={form} onsubmit={save}>
+<form class={["stack", { pictured: cuts }]} bind:this={form} onsubmit={save}>
   <section class="card">
     <div class="card-head head">
       <h2 class="title" tabindex="-1" {@attach heading}>{report ? "Befund ändern" : read ? `Bitte prüfen: ${read.values.length} ${read.values.length === 1 ? "Wert" : "Werte"} erkannt` : "Blutwerte eintragen"}</h2>
@@ -141,7 +141,12 @@
       </span>
     </div>
     <p class="small muted">Gespeichert wird erst, wenn du bestätigst. Übernimm den Referenzbereich so, wie er auf deinem Befund steht; bei „bis 116“ bleibt „von“ leer.</p>
-    {#if read?.truncated}<p class="small out">Die PDF ist sehr lang, Forma hat nur den Anfang übernommen.</p>{/if}
+    {#if read?.truncated}<p class="small out">Der Befund ist sehr lang, Forma hat nur den Anfang übernommen.</p>{/if}
+    {#if cuts}
+      <p class="small gap"><strong>Vergleiche jede Zeile mit dem Bild.</strong> Auch bei zwei gleichen Lesungen kann eine Zahl falsch sein.</p>
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="cuts" tabindex="0" role="region" aria-label="Ausschnitt zum Vergleichen">{#each cuts as c, i (i)}<img src={c} alt={`Ausschnitt ${i + 1} deines Befunds`} />{/each}</div>
+    {/if}
     <div class="meta">
       <div class="field"><label for="lab-day">Tag der Blutabnahme</label><input id="lab-day" class="input" type="date" required max={app.today} bind:value={day} /></div>
       <div class="field"><label for="lab-note">Notiz (freiwillig)</label><input id="lab-note" class="input" maxlength="200" placeholder="z. B. nüchtern, nach dem Urlaub" bind:value={note} /></div>
@@ -171,7 +176,7 @@
         <label class="open small">{#if coach?.ready}<input type="checkbox" bind:checked={l.on} />{/if}<span>{l.text}</span></label>
       {/each}
       {#if coach?.ready}
-        <p class="tiny faint gap">Mit dem Klick willigst du ein, dass genau die angehakten Zeilen an {coach.to} gehen (Art. 9 DSGVO). Alles andere bleibt auf deinem Server.</p>
+        <p class="tiny faint gap">Mit dem Klick willigst du ein, dass genau die angehakten Zeilen an {coach.to} gehen (Art. 9 DSGVO).{cuts ? "" : " Alles andere bleibt auf deinem Server."}</p>
         <button type="button" class="btn ask" onclick={ask} disabled={asking || !picked.length}>{#if asking}<Spinner size={14} />{:else}<Icon name="sparkle" size={16} />{/if}{picked.length ? `${picked.length} ${picked.length === 1 ? "Zeile" : "Zeilen"} von der KI zuordnen lassen` : "Zeilen für die KI auswählen"}</button>
       {/if}
     </section>
@@ -227,6 +232,23 @@
   .bad .input {
     border-color: var(--c-poor);
   }
+  .cuts {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    max-height: 38vh;
+    overflow: auto;
+    border: 1px solid var(--line-strong);
+    border-radius: 12px;
+    background: var(--card);
+  }
+  .pictured .vrow :is(.input, .icon-btn) {
+    scroll-margin-top: calc(38vh + 12px); /* not behind the picture */
+  }
+  .cuts img {
+    display: block;
+    width: 100%;
+  }
   .hint {
     grid-column: 1 / -1;
   }
@@ -262,6 +284,12 @@
     gap: 10px;
   }
   @media (max-width: 700px) {
+    .cuts {
+      max-height: 30vh;
+    }
+    .cuts img {
+      width: 500px; /* readable; the rest is reached by swiping */
+    }
     .meta {
       grid-template-columns: minmax(0, 1fr);
     }

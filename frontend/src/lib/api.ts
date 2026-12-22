@@ -52,7 +52,7 @@ function messageFrom(body: unknown, status: number): { message: string; fields: 
   return { message: status >= 500 ? "Serverfehler. Bitte später erneut versuchen." : `Fehler (${status})`, fields: [] };
 }
 
-async function raw(method: string, path: string, body?: unknown): Promise<Response> {
+async function raw(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<Response> {
   const headers: Record<string, string> = { accept: "application/json" };
   const file = body instanceof Blob;
   if (body !== undefined) headers["content-type"] = file ? body.type : "application/json";
@@ -67,6 +67,7 @@ async function raw(method: string, path: string, body?: unknown): Promise<Respon
       credentials: "same-origin",
       cache: "no-store",
       redirect: "error",
+      signal,
     });
   } catch {
     throw new ApiError(0, "Keine Verbindung zum Server.");
@@ -85,13 +86,13 @@ async function raw(method: string, path: string, body?: unknown): Promise<Respon
   return res;
 }
 
-export async function api<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown): Promise<T> {
-  const res = await raw(method, path, body);
+export async function api<T>(method: "GET" | "POST" | "PUT" | "DELETE", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const res = await raw(method, path, body, signal);
   return (await res.json()) as T;
 }
 
 export const get = <T>(path: string) => api<T>("GET", path);
-export const post = <T>(path: string, body?: unknown) => api<T>("POST", path, body ?? {});
+export const post = <T>(path: string, body?: unknown, signal?: AbortSignal) => api<T>("POST", path, body ?? {}, signal);
 export const put = <T>(path: string, body: unknown) => api<T>("PUT", path, body);
 export const del = <T>(path: string) => api<T>("DELETE", path);
 

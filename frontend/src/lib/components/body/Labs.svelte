@@ -4,22 +4,29 @@
   import { app } from "../../app.svelte";
   import { exact, perDay } from "../../body";
   import { shortDate } from "../../format";
+  import { MAX_PAGES, type Page, openAll, openScan } from "../../scan";
   import type { LabData, LabItem, LabPoint, LabRead, LabReport } from "../../types";
   import Chart from "../Chart.svelte";
   import Icon from "../Icon.svelte";
   import Modal from "../Modal.svelte";
   import Spinner from "../Spinner.svelte";
   import LabForm from "./LabForm.svelte";
+  import ScanPages from "./ScanPages.svelte";
   import RangeBar from "./RangeBar.svelte";
 
   let { labs, onchange }: { labs: LabData; onchange: () => void } = $props();
 
   const MAX_MB = 8;
   /** What the form starts with; null while the overview is shown. */
-  let form = $state.raw<{ report?: LabReport; read?: LabRead; file?: File } | null>(null);
+  let form = $state.raw<{ report?: LabReport; read?: LabRead; file?: File; cuts?: string[] } | null>(null);
+  /** Pages of a scan or photo, waiting for the frame around the table. */
+  let scan = $state.raw<{ pages: Page[]; file?: File; truncated?: boolean } | null>(null);
+  const inner = $derived(form !== null || scan !== null);
   let reading = $state(false);
   let picker = $state<HTMLInputElement | null>(null);
   let doomed = $state.raw<LabReport | null>(null);
+  let gone = false;
+  $effect(() => () => void (gone = true));
   let busy = $state(false);
   let chosen = $state<string | null>(null);
 
@@ -27,9 +34,10 @@
   let upload = $state<HTMLButtonElement | null>(null);
   let wasForm = false;
   $effect(() => {
+    void [form, scan];
     window.scrollTo(0, 0);
-    if (!form && wasForm) upload?.focus({ preventScroll: true });
-    wasForm = form !== null;
+    if (!inner && wasForm) upload?.focus({ preventScroll: true });
+    wasForm = inner;
   });
 
   const items = $derived(labs.groups.flatMap((g) => g.items));
@@ -40,20 +48,49 @@
   // On a wide screen something is always selected: preferably a value with a history.
   const selected = $derived(items.find((i) => i.key === chosen) ?? (wide ? ([...items].sort((a, b) => b.history.length - a.history.length)[0] ?? null) : null));
 
-  async function read(file: File | undefined) {
-    if (!file) return;
+  async function choose(files: FileList | null) {
+    const all = [...(files ?? [])];
+    if (!all.length) return;
+    const pdf = all.find((f) => f.type === "application/pdf" || /\.pdf$/i.test(f.name));
+    if (picker) picker.value = ""; // so the same file can be chosen again
+    if (pdf) {
+      if (all.length > 1) app.toast("Forma liest eine PDF auf einmal, die übrigen Dateien fehlen.", "info");
+      return read(pdf);
+    }
+    reading = true;
+    try {
+      const { pages, problem } = await openAll(all, MAX_PAGES);
+      if (gone) return pages.forEach((p) => p.picture.close());
+      if (problem) app.toast(problem, "error");
+      if (pages.length) scan = { pages };
+    } finally {
+      reading = false;
+    }
+  }
+
+  async function read(file: File) {
     if (file.size > MAX_MB * 1024 * 1024) return app.toast(`Die Datei ist größer als ${MAX_MB} MB.`, "error");
     reading = true;
     try {
       const pdf = new File([file], "befund.pdf", { type: "application/pdf" });
       const found = await post<LabRead>("/api/labs/read", pdf);
+      if (found.scans.length) {
+        const pages: Page[] = [];
+        for (const s of found.scans.slice(0, MAX_PAGES)) {
+          const page = await openScan(s).catch(() => null);
+          if (page) pages.push(page);
+        }
+        if (!pages.length) return app.toast("Die Bilder in dieser PDF kann dein Browser nicht anzeigen. Fotografiere den Befund stattdessen.", "error");
+        if (gone) return pages.forEach((p) => p.picture.close());
+        scan = { pages, file: pdf, truncated: found.truncated || pages.length < found.scans.length };
+        return;
+      }
       if (!found.values.length && !found.open_lines.length) app.toast("In dieser PDF hat Forma keine Laborwerte erkannt. Du kannst sie von Hand eintragen.", "error");
       form = { read: found, file: pdf };
     } catch (e) {
       app.toast(e instanceof ApiError ? e.message : "Die Datei konnte nicht gelesen werden.", "error");
     } finally {
       reading = false;
-      if (picker) picker.value = "";
     }
   }
 
@@ -105,15 +142,17 @@
   <p class="tiny faint foot">In {i.unit || "der Einheit des Labors"}. Verschiedene Labore messen leicht unterschiedlich, kleine Sprünge sind normal.</p>
 {/snippet}
 
-{#if form}
+{#if scan}
+  <ScanPages pages={scan.pages} truncated={scan.truncated} oncancel={() => (scan = null)} onread={(read, cuts) => { form = { read, cuts, file: scan?.file }; scan = null; }} />
+{:else if form}
   {#key form}<LabForm {...form} oncancel={() => (form = null)} onsaved={() => { form = null; onchange(); }} />{/key}
 {:else}
   <div class="bar">
-    <p class="small muted grow">Digitale Befunde liest Forma direkt auf deinem Server aus. Nichts davon wird ohne dein Zutun verschickt.</p>
-    <input bind:this={picker} type="file" accept="application/pdf,.pdf" class="sr-only" tabindex="-1" aria-label="Laborbefund als PDF auswählen" onchange={(e) => read(e.currentTarget.files?.[0])} />
+    <p class="small muted grow">Digitale PDFs liest Forma auf deinem Server aus. Bei Fotos und Scans liest die KI nur den Ausschnitt, den du auswählst.</p>
+    <input bind:this={picker} type="file" accept="application/pdf,.pdf,image/*" multiple class="sr-only" tabindex="-1" aria-label="Laborbefund als PDF oder Foto auswählen" onchange={(e) => choose(e.currentTarget.files)} />
     <button class="btn" onclick={() => (form = {})} disabled={reading}>Von Hand eintragen</button>
     <button bind:this={upload} class="btn btn-primary" onclick={() => picker?.click()} disabled={reading}>
-      {#if reading}<Spinner size={14} />Wird gelesen …{:else}<Icon name="file" size={16} />PDF hochladen{/if}
+      {#if reading}<Spinner size={14} />Wird gelesen …{:else}<Icon name="file" size={16} />Befund hochladen{/if}
     </button>
   </div>
 
@@ -121,7 +160,7 @@
     <section class="card none">
       <Icon name="drop" size={26} />
       <h2 class="title">Noch keine Blutwerte</h2>
-      <p class="muted small">Lade den Befund deines Labors als PDF hoch. Forma erkennt Werte, Einheiten und den Referenzbereich, und du prüfst alles vor dem Speichern.</p>
+      <p class="muted small">Lade den Befund deines Labors als PDF oder Foto hoch. Forma erkennt Werte, Einheiten und den Referenzbereich, und du prüfst alles vor dem Speichern.</p>
     </section>
   {:else}
     <div class="grid kpis">

@@ -42,6 +42,7 @@
     "labs.read": "Laborbefund ausgelesen",
     "labs.saved": "Laborbefund gespeichert",
     "labs.deleted": "Laborbefund gelöscht",
+    "privacy.labs_pictures_sent": "Bildausschnitte eines Befunds an die KI gesendet",
     "privacy.labs_lines_sent": "Zeilen eines Befunds an die KI gesendet",
     "retention.purge": "Aufbewahrungsfrist angewendet",
     "settings.updated": "Einstellungen geändert",

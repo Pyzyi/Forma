@@ -12,6 +12,7 @@ sent, so requests carry nothing that identifies the person.
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import re
@@ -77,6 +78,10 @@ _RETRY_S = 600
 # model -> (valid until, least thinking effort or None if it does not think); public data, shared by all clients
 _effort_cache: dict[str, tuple[float, str | None]] = {}
 _UNKNOWN = "unknown"
+# Mistral models that accept pictures, best reader first; others follow, newest first.
+_READERS = ("mistralai/mistral-large-4-0", "mistralai/mistral-medium-3-5", "mistralai/mistral-large-2512", "mistralai/mistral-small-2603")
+_readers_cache: list[tuple[float, list[str]]] = []
+READ_DEADLINE_S = 80.0
 
 
 USAGE_FIELDS = {
@@ -223,6 +228,7 @@ class OpenRouterClient:
                     "id": mid,
                     "name": text(m.get("name"), 100) or mid,
                     "created": integer(m.get("created"), 0, 10**11) or 0,
+                    "images": "image" in as_list(dig(m, "architecture", "input_modalities")),
                     "context_length": integer(m.get("context_length"), 0, 10**8),
                     # USD per 1M tokens
                     "price_in": round((num(pricing.get("prompt"), 0, 1) or 0) * 1e6, 3),
@@ -231,6 +237,26 @@ class OpenRouterClient:
             )
         models.sort(key=lambda x: int(x["created"]), reverse=True)
         return models
+
+    def readers(self) -> list[str]:
+        """Two models that can read a picture; looked up once a day."""
+        if not _readers_cache or time.monotonic() > _readers_cache[0][0]:
+            found = [m["id"] for m in self.mistral_models() if m["images"] and ":" not in m["id"]]
+            found.sort(key=lambda x: _READERS.index(x) if x in _READERS else len(_READERS))
+            _readers_cache[:] = [(time.monotonic() + (_MODELS_TTL_S if len(found) > 1 else _RETRY_S), found[:2])]
+        return _readers_cache[0][1]
+
+    def read_page(self, model: str, prompt: str, jpeg: bytes, privacy: Privacy) -> tuple[str | None, float | None]:
+        """(text in the picture, cost); no text if it was cut off, which would hide missing values. May be called from several threads at once."""
+        picture = {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + base64.b64encode(jpeg).decode()}}
+        messages = [{"role": "user", "content": [{"type": "text", "text": prompt}, picture]}]
+        body = self._body(model, messages, privacy, 6000, False) | {"temperature": 0}
+        data = as_dict(_json(self._request("POST", "/chat/completions", body, deadline_s=READ_DEADLINE_S, read_s=READ_DEADLINE_S)))
+        finish = dig(data, "choices", 0, "finish_reason")
+        if data.get("error") or finish not in (None, "stop"):
+            return None, _cost(data)
+        copy = _answer_text(dig(data, "choices", 0, "message", "content"))
+        return copy.encode("utf-8", "replace").decode(), _cost(data)
 
     def _effort(self, model: str) -> str | None:
         """Least thinking effort of ``model``; looked up once a day."""
@@ -242,7 +268,7 @@ class OpenRouterClient:
             self.mistral_models()
         return _effort_cache[model][1]
 
-    def _body(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int, stream: bool) -> dict[str, Any]:
+    def _body(self, model: str, messages: list[dict[str, Any]], privacy: Privacy, max_tokens: int, stream: bool) -> dict[str, Any]:
         effort = self._effort(validate_model(model))
         body: dict[str, Any] = {
             "model": model,

@@ -458,6 +458,23 @@ class FakeOpenRouterClient:
                 values.append({"line": int(no), "name": name, "value": float(m[0].replace(",", ".")), "unit": ""})
         return json.dumps({"values": values})
 
+    def readers(self) -> list[str]:
+        return ["mistralai/mistral-large-4-0", "mistralai/mistral-medium-3-5"]
+
+    def read_page(self, model: str, prompt: str, jpeg: bytes, privacy: Privacy) -> tuple[str | None, float | None]:
+        """The same invented report for every picture; the second reader misreads one digit."""
+        time.sleep(1)
+        copy = """Untersuchung   Ergebnis   Einheit   Referenzbereich
+Leukozyten   6,1   /nl   4,0 - 10,0
+Hämoglobin   15,2   g/dl   13,5 - 17,2
+LDL-Cholesterin   +   128   mg/dl   < 116
+HDL-Cholesterin   55   mg/dl   > 40
+HbA1c   5,3   %   < 5,7
+Ferritin   91   ng/ml   30 - 400
+Vitamin D (25-OH)   34   ng/ml   30 - 70
+TSH basal   1,90   mU/l   0,27 - 4,20"""
+        return (copy if "large" in model else copy.replace("91 ", "97 ")), 0.002
+
     def complete(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 900) -> str:
         self.last_cost = 0.0231
         if messages and "Laborbefund" in messages[0]["content"]:

@@ -58,7 +58,7 @@ Forma holt deine Routinen aus Hevy (nur lesend) und macht daraus einen Plan: an 
 
 ### Körper: Maße und Blutwerte
 
-Gewicht mit geglättetem Trend, Umfänge, Körperfett (je Messmethode getrennt) und Blutdruck. Was Garmin und Hevy an Gewicht, Körperfett und Umfängen kennen, übernimmt Forma automatisch, den Rest trägst du ein. Laborbefunde lädst du als PDF hoch: Forma liest digitale PDFs direkt auf deinem Server, du prüfst die Werte vor dem Speichern und siehst danach ihren Verlauf neben dem Referenzbereich deines Labors. Gescannte Befunde kann Forma noch nicht lesen; diese Werte trägst du von Hand ein.
+Gewicht mit geglättetem Trend, Umfänge, Körperfett (je Messmethode getrennt) und Blutdruck. Was Garmin und Hevy an Gewicht, Körperfett und Umfängen kennen, übernimmt Forma automatisch, den Rest trägst du ein. Laborbefunde lädst du als PDF hoch: Forma liest digitale PDFs direkt auf deinem Server, du prüfst die Werte vor dem Speichern und siehst danach ihren Verlauf neben dem Referenzbereich deines Labors. Bei Scans und Fotos rahmst du die Tabelle ein; nur dieser Ausschnitt geht an die KI, Name und Anschrift bleiben draußen. Zwei Mistral-Modelle lesen ihn unabhängig voneinander, und Forma markiert jeden Unterschied.
 
 <table>
   <tr>
@@ -120,7 +120,7 @@ sudo docker compose logs forma | grep Setup-Code
 sudo docker compose pull && sudo docker compose up -d
 ```
 
-`latest` ist immer der neueste Stand. Für eine feste Version trägst du in der `docker-compose.yml` an **beiden** Stellen `ghcr.io/pyzyi/forma:v0.4.0` statt `:latest` ein. Updates, auch Sicherheitsupdates, kommen dann erst, wenn du die Nummer änderst.
+`latest` ist immer der neueste Stand. Für eine feste Version trägst du in der `docker-compose.yml` an **beiden** Stellen `ghcr.io/pyzyi/forma:v0.5.0` statt `:latest` ein. Updates, auch Sicherheitsupdates, kommen dann erst, wenn du die Nummer änderst.
 
 <details>
 <summary>Selbst bauen statt herunterladen</summary>

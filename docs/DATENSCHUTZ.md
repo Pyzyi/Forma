@@ -36,7 +36,7 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 
 - Die Einwilligung wird im Onboarding oder in *Einstellungen → KI-Coach* aktiv erteilt, mit Datum gespeichert und im Audit-Log festgehalten.
 - Ein Widerruf ist jederzeit mit einem Klick möglich. Danach wird nichts mehr übertragen.
-- Ohne Einwilligung lehnt der Server jeden Aufruf ab, der Daten an die KI sendet (Chat, Briefing und Zuordnung von Befundzeilen), nicht nur die Oberfläche.
+- Ohne Einwilligung lehnt der Server jeden Aufruf ab, der Daten an die KI sendet (Chat, Briefing, Zuordnung von Befundzeilen und Lesen von Bildausschnitten), nicht nur die Oberfläche.
 - Die Einwilligung gilt für die angezeigten Empfänger. Wer „Nur Mistral AI“ oder Zero Data Retention abschaltet, muss neu einwilligen; sonst wird der Coach deaktiviert.
 - Die Einwilligung ist freiwillig: Das Onboarding lässt sich auch mit hinterlegtem Schlüssel ohne sie abschließen.
 
@@ -45,6 +45,7 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 - Eine hochgeladene PDF wird auf dem eigenen Server gelesen und danach verworfen. Gespeichert werden erst die Werte, die man geprüft und bestätigt hat; die PDF selbst nur, wenn man das einschaltet (dann verschlüsselt).
 - Name, Geburtsdatum, Anschrift und Ähnliches aus dem Befund übernimmt Forma nicht. Eine aufbewahrte PDF enthält sie natürlich weiterhin.
 - Zeilen, die Forma nicht sicher zuordnen kann, zeigt die App an. Wer den KI-Coach eingerichtet hat, kann sie der KI zur Zuordnung schicken. Das ist eine eigene Einwilligung für diesen einen Vorgang: Übertragen werden nur die angehakten, sichtbaren Zeilen, an dieselben Empfänger und unter denselben Bedingungen wie beim Coach. Zeilen mit Namen, Adressen, Datums- oder Auftragsangaben sortiert Forma vorher aus; das ist eine Hilfe, keine Garantie, deshalb vor dem Absenden kurz hinsehen. Der Server prüft das noch einmal und hält nur die Anzahl der Zeilen im Audit-Log fest.
+- Fotos und gescannte Seiten öffnet der Browser. Der Nutzer rahmt die Tabelle ein, bestätigt, dass weder Name noch Geburtsdatum oder Anschrift darin stehen, und schickt nur diesen Ausschnitt an die KI. Ort, Zeit und Gerät aus der Bilddatei entfernen Browser und Server. Forma nutzt dafür bewusst nicht die OCR-Funktion von OpenRouter, weil „Zero Data Retention“ dort nicht gilt, sondern Mistral-Modelle, die Bilder direkt lesen. Forma speichert weder Foto noch Ausschnitt; eine gescannte PDF nur auf Wunsch.
 - Forma vergleicht nur mit dem Referenzbereich des Labors und stellt keine Diagnosen.
 
 ## Empfänger und Drittlandtransfer
@@ -53,7 +54,7 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 |---|---|---|
 | Garmin | Abruf der eigenen Daten über die offizielle Personal API | Daten liegen dort ohnehin; Forma liest nur. Der Schlüssel lässt sich in Garmin Connect jederzeit widerrufen. Ob Garmin-Daten an den optionalen KI-Coach gehen, entscheidet allein die Einwilligung in Forma. |
 | Hevy | Abruf der eigenen Workouts und Routinen | Nur lesende API-Aufrufe. |
-| OpenRouter (USA) → Mistral AI (EU) | KI-Coach; auf Wunsch einzelne Zeilen eines Laborbefunds | Voreingestellt leitet OpenRouter nur an Mistral weiter (`only`, `allow_fallbacks: false`) und nur an Endpunkte mit Zero Data Retention (`zdr`); beides lässt sich in den Einstellungen abschalten, dann können andere Hosting-Anbieter die Daten erhalten bzw. vorübergehend speichern. Eine Trainingsnutzung ist immer ausgeschlossen (`data_collection: deny`). Für OpenRouter als US-Anbieter gelten dessen Bedingungen bzw. das EU-US Data Privacy Framework, soweit zertifiziert. Wer das vermeiden will, nutzt den Coach nicht; alle anderen Funktionen arbeiten vollständig lokal. |
+| OpenRouter (USA) → Mistral AI (EU) | KI-Coach; auf Wunsch einzelne Zeilen oder Bildausschnitte eines Laborbefunds | Voreingestellt leitet OpenRouter nur an Mistral weiter (`only`, `allow_fallbacks: false`) und nur an Endpunkte mit Zero Data Retention (`zdr`); beides lässt sich in den Einstellungen abschalten, dann können andere Hosting-Anbieter die Daten erhalten bzw. vorübergehend speichern. Eine Trainingsnutzung ist immer ausgeschlossen (`data_collection: deny`). Für OpenRouter als US-Anbieter gelten dessen Bedingungen bzw. das EU-US Data Privacy Framework, soweit zertifiziert. Wer das vermeiden will, nutzt den Coach nicht; alle anderen Funktionen arbeiten vollständig lokal. |
 
 ## Betroffenenrechte
 

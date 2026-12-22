@@ -56,3 +56,37 @@ REPORT = [
     "Leukozyten                    2       /µl         < 10",
     "Dr. med. M. Beispiel       Druckdatum 14.11.2025",
 ]
+
+
+def make_scan(pages: list[tuple[bytes, bytes]]) -> bytes:
+    """A PDF that holds only pictures: (entries of the image dictionary, data) per page."""
+    objects: list[bytes] = [b"<< /Type /Catalog /Pages 2 0 R >>", b""]
+    kids = []
+    for entries, data in pages:
+        objects.append(b"<< /Type /XObject /Subtype /Image %s /Length %d >>\nstream\n%s\nendstream" % (entries, len(data), data))
+        image = len(objects)
+        objects.append(
+            b"<< /Type /Page /Parent 2 0 R /Rotate 90 /MediaBox [0 0 595 842] /Resources << /XObject << /Im0 %d 0 R >> >> >>" % image
+        )
+        kids.append(b"%d 0 R" % len(objects))
+    objects[1] = b"<< /Type /Pages /Kids [%s] /Count %d >>" % (b" ".join(kids), len(kids))
+    out, offsets = b"%PDF-1.4\n", []
+    for i, obj in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (i, obj)
+    xref = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return out + b"trailer << /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, xref)
+
+
+def make_jpeg(width: int = 800, height: int = 600, extra: bytes = b"") -> bytes:
+    """The outline of a JPEG file; enough for everything that does not decode it."""
+    size = height.to_bytes(2) + width.to_bytes(2)
+    return (
+        b"\xff\xd8"
+        + extra
+        + b"\xff\xc0\x00\x0b\x08"
+        + size
+        + b"\x01\x01\x11\x00"
+        + b"\xff\xda\x00\x08\x01\x01\x00\x00\x3f\x00PIXEL\xff\xd9"
+    )

@@ -314,4 +314,6 @@ export type LabPoint = { day: string; report_id: string; value: number; comparat
 export type LabItem = { key: string; name: string; about: string | null; unit: string; history: LabPoint[] };
 export type LabData = { reports: LabReport[]; groups: { id: string; label: string; items: LabItem[] }[] };
 export type LabFound = LabValue & { hint: string | null; line?: string };
-export type LabRead = { day: string | null; values: LabFound[]; open_lines: string[]; truncated: boolean };
+export type LabRead = { day: string | null; values: LabFound[]; open_lines: string[]; truncated: boolean; scans: LabScan[] };
+/** One page of a scanned PDF, base64. */
+export type LabScan = { type: string; data: string; rotate: number };

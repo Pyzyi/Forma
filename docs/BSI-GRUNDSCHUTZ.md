@@ -21,7 +21,7 @@ Diese Übersicht ordnet die Maßnahmen in Forma den einschlägigen Bausteinen de
 | Authentisierung | Passwort ≥ 12 Zeichen mit Sperrliste häufiger Passwörter, Argon2id, Login-Bremse mit exponentieller Verzögerung | App |
 | Sitzungsverwaltung | Zufallstoken (256 Bit), serverseitig gehasht, `HttpOnly`, `SameSite=Strict`, `Secure`/`__Host-`, Leerlauf- und Maximaldauer, Widerruf, Schutz vor Session-Fixation | App |
 | Zugriffskontrolle | Alle API-Routen außer Status, Setup und Login verlangen eine gültige Sitzung und ein CSRF-Token | App |
-| Eingabevalidierung | Pydantic-Schemas mit `extra="forbid"`, Längen- und Wertebereiche; Body-Limit 16 KiB (Laborbefunde 64 KiB, PDF 8 MiB); PDFs nur in einem begrenzten Prozess | App |
+| Eingabevalidierung | Pydantic-Schemas mit `extra="forbid"`, Längen- und Wertebereiche; Body-Limit 16 KiB (Laborbefunde 64 KiB, PDF 8 MiB, Bildausschnitte 10 MiB); PDFs nur in einem begrenzten Prozess | App |
 | Ausgabekodierung | Svelte-Escaping, kein `{@html}`, strikte CSP | App |
 | Schutz vor CSRF/Clickjacking | CSRF-Header-Token, `SameSite=Strict`, `frame-ancestors 'none'`, `X-Frame-Options: DENY` | App |
 | Fehlerbehandlung | Generische Fehlermeldungen ohne Interna; keine Stacktraces an Clients | App |

@@ -39,7 +39,7 @@
 5. **Trainingsplan**: Hevy kennt keinen Zeitplan, deshalb liegt er in Forma (feste Wochentage oder feste Reihenfolge). Gespeichert ist nur der Plan selbst; was als Nächstes dran ist, ergibt sich bei jedem Abruf aus den Workouts. Ein Workout gehört zu der Routine, die Hevy nennt, sonst entscheiden Titel und Übungen.
 6. **Coach**: Aus den Daten wird ein kompakter Kontext gebaut (Profil, 14 Tage Kennzahlen, letzte Einheiten, Belastung, Bestwerte, bei eigener Freigabe der Trainingsplan). Er geht nur nach Einwilligung an OpenRouter und ist in der App unter „Geteilte Daten“ vorab einsehbar.
 7. **Körper**: Messungen aus Garmin, Hevy und eigener Eingabe werden pro Tag zusammengeführt. Der Gewichtstrend ist ein zeitgewichteter Mittelwert; Körperfett bleibt nach Messmethode getrennt, weil sich Methoden nicht vergleichen lassen.
-8. **Laborbefunde**: Die PDF liest ein eigener Prozess (`pdf_worker.py`) und liefert nur Textzeilen zurück. Daraus erkennt Forma Name, Ergebnis, Einheit und Referenzbereich; Unsicheres wird markiert. Gespeichert wird erst nach der Prüfung durch den Nutzer. Werte in verschiedenen Einheiten bilden getrennte Verläufe, umgerechnet wird nichts.
+8. **Laborbefunde**: Die PDF liest ein eigener Prozess (`pdf_worker.py`) und liefert nur Textzeilen zurück. Daraus erkennt Forma Name, Ergebnis, Einheit und Referenzbereich; Unsicheres wird markiert. Bei Scans liefert der Prozess die Seitenbilder an den Browser; den gewählten Ausschnitt schreiben zwei Mistral-Modelle ab, derselbe Parser wertet beide Abschriften aus, und jede Abweichung wird markiert. Gespeichert wird erst nach der Prüfung durch den Nutzer. Werte in verschiedenen Einheiten bilden getrennte Verläufe, umgerechnet wird nichts.
 
 ## Vertrauensgrenzen
 
@@ -67,7 +67,7 @@
 | | DNS-Rebinding aus dem Browser | Host-Validierung |
 | | Abfluss an KI-Anbieter | Opt-in, Datenminimierung, `data_collection: deny`; ZDR und „nur Mistral“ voreingestellt, Lockerung nur mit neuer Einwilligung |
 | | Logs enthalten sensible Daten | Keine Bodies, Tokens oder Gesundheitswerte in Logs; Drittbibliotheken leise gestellt |
-| **D**enial of service | Große Anfragen oder Antworten | 16-KiB-Body-Limit (Laborbefunde 64 KiB, PDF 8 MiB) mit 15 s Lesezeit, 10 s Zeitlimit für Anfrage-Header, Antwortlimits (Garmin 8 MiB, Hevy 4 MiB, OpenRouter 2 MiB, Stream 512 KiB/180 s), begrenzte Seitenzahl beim Abruf |
+| **D**enial of service | Große Anfragen oder Antworten | 16-KiB-Body-Limit (Laborbefunde 64 KiB, PDF 8 MiB, Bildausschnitte 10 MiB) mit 15 s Lesezeit, 10 s Zeitlimit für Anfrage-Header, Antwortlimits (Garmin 8 MiB, Hevy 4 MiB, OpenRouter 2 MiB, Stream 512 KiB/180 s), begrenzte Seitenzahl beim Abruf |
 | | PDF-Bombe, viele Uploads | 8 MiB Dateigröße, eine PDF zur Zeit, höchstens 200 MB aufbewahrte PDFs, Lesen im eigenen Prozess mit 224 MiB Speicher und 20 s CPU-Zeit |
 | | Argon2-Speicherverbrauch durch parallele Logins | max. 2 parallele Hash-Berechnungen, danach 503 |
 | | Ressourcenhunger auf dem NAS | Container-Limits für RAM, CPU und PIDs |

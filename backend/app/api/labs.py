@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, HTTPException, Path, Request, Response, status
 from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import Base64Bytes, BaseModel, ConfigDict, Field, ValidationError
 
 from ..core import guard
 from ..core.crypto import DecryptionError
@@ -22,7 +22,7 @@ from ..integrations.base import IntegrationError
 from ..services.coach import privacy_from_settings
 from ..services.lab_catalog import MARKERS, find_marker, tidy_unit
 from ..services.lab_parser import MAX_VALUES, result_key, shareable
-from ..services.labs import MAX_PDF_BYTES, PdfError, assign_messages, parse_assigned, read_pdf
+from ..services.labs import MAX_PDF_BYTES, PdfError, assign_messages, clean_jpeg, parse_assigned, read_pdf, read_pictures
 from .coach import _ready, _record_cost
 from .deps import AuthSession, Ctx, data_write
 
@@ -32,13 +32,19 @@ router = APIRouter(prefix="/api/labs", tags=["labs"])
 # after the session has been checked.
 BODY_LIMITS = (
     (re.compile(r"/api/labs/read|/api/labs/[0-9a-f]{16}/file"), MAX_PDF_BYTES),
+    (re.compile(r"/api/labs/scan"), 10 * 1024 * 1024),
     (re.compile(r"/api/labs(?:/[0-9a-f]{16}|/assign)?"), 64 * 1024),
 )
 MAX_REPORTS = 1000
 _read_limiter = RateLimiter(limit=20, window_s=600)
+_scan_limiter = RateLimiter(limit=10, window_s=600)  # each one costs up to twelve requests
+MAX_PICTURES = 6
 MAX_KEPT_BYTES = 200 * 1024 * 1024
 UPLOAD_TIMEOUT_S = 90
 _reading = threading.Lock()  # one PDF at a time, from the first byte on: each may take 200 MB of memory
+_scanning = threading.Lock()  # one scan at a time
+# Checked before parsing: other JSON of this size could take a hundred times the memory.
+_PICTURES_JSON = re.compile(rb'\s*\{\s*"pictures"\s*:\s*\[\s*"[A-Za-z0-9+/=]*"(?:\s*,\s*"[A-Za-z0-9+/=]*"){0,5}\s*\]\s*\}\s*')
 
 ReportId = Annotated[str, Path(pattern=r"^[0-9a-f]{16}$")]
 Amount = Annotated[float, Field(ge=0, le=1e7, allow_inf_nan=False)]
@@ -64,6 +70,11 @@ class ReportBody(BaseModel):
 class LinesBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     lines: Annotated[list[Annotated[str, Field(min_length=4, max_length=200)]], Field(min_length=1, max_length=60)]
+
+
+class PicturesBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pictures: Annotated[list[Base64Bytes], Field(min_length=1, max_length=MAX_PICTURES)]
 
 
 def _clean(value: str) -> str:
@@ -103,23 +114,27 @@ def markers(_: AuthSession) -> dict[str, Any]:
 
 
 @contextmanager
-def _one_at_a_time() -> Iterator[None]:
-    if not _reading.acquire(blocking=False):
+def _one_at_a_time(lock: threading.Lock = _reading) -> Iterator[None]:
+    if not lock.acquire(blocking=False):
         raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Es wird gerade schon ein Befund verarbeitet. Bitte kurz warten.")
     try:
         yield
     finally:
-        _reading.release()
+        lock.release()
+
+
+async def _upload(request: Request) -> bytes:
+    try:
+        async with asyncio.timeout(UPLOAD_TIMEOUT_S):
+            return await request.body()
+    except TimeoutError as exc:
+        raise HTTPException(status.HTTP_408_REQUEST_TIMEOUT, "Das Hochladen hat zu lange gedauert.") from exc
 
 
 async def _pdf(request: Request) -> bytes:
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/pdf":
         raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Bitte eine PDF-Datei auswählen.")
-    try:
-        async with asyncio.timeout(UPLOAD_TIMEOUT_S):
-            data = await request.body()
-    except TimeoutError as exc:
-        raise HTTPException(status.HTTP_408_REQUEST_TIMEOUT, "Das Hochladen hat zu lange gedauert.") from exc
+    data = await _upload(request)
     if b"%PDF-" not in data[:1024]:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Das ist keine PDF-Datei.")
     return data
@@ -166,6 +181,42 @@ def assign(body: LinesBody, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
         return {"values": parse_assigned(raw, lines)}
     except IntegrationError as exc:
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+
+@router.post("/scan")
+async def scan(request: Request, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+    """Have the model read the sections of a scan or photo the user has cut out. Nothing is stored."""
+
+    def work(raw: bytes) -> dict[str, Any]:
+        if not _scan_limiter.allow():
+            raise HTTPException(
+                status.HTTP_429_TOO_MANY_REQUESTS, "Zu viele Bilder in kurzer Zeit. Bitte in ein paar Minuten erneut versuchen."
+            )
+        try:
+            if not _PICTURES_JSON.fullmatch(raw):
+                raise ValueError
+            pictures = [clean_jpeg(p) for p in PicturesBody.model_validate_json(raw).pictures]
+        except (ValidationError, ValueError) as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "Die Bilder lassen sich nicht lesen.") from exc
+        key, _model, settings = _ready(ctx)
+        token = ctx.guard.token(guard.DATA)
+        ctx.store.audit("privacy.labs_pictures_sent", str(len(pictures)))
+        try:
+            with ctx.integrations.openrouter(key) as client:
+                return read_pictures(
+                    client,
+                    privacy_from_settings(settings),
+                    pictures,
+                    paid=lambda usd: _record_cost(ctx, "labs", usd, token[0]),
+                    allowed=lambda: bool(ctx.store.get_settings().get("ai_consent")),
+                ) | {"scans": []}
+        except IntegrationError as exc:
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, str(exc)) from exc
+
+    if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+        raise HTTPException(status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, "Bitte ein Bild auswählen.")
+    with _one_at_a_time(_scanning):
+        return await run_in_threadpool(work, await _upload(request))
 
 
 def _known(ctx: Ctx, report_id: str) -> None:

@@ -13,7 +13,7 @@ export const SHARED_DATA =
 export const PLAN_DATA = "dein Trainingsplan mit Routinennamen, geplanten Übungen, Sätzen und den zuletzt bewegten Gewichten";
 
 export const NOT_SHARED =
-  "Nicht übermittelt werden dein Name, Geburtsdatum, Geräte- oder Konto-Kennungen und GPS-Daten, ebenso wenig Blutwerte, Umfänge und Blutdruck; einzelne Befundzeilen gehen nur an die KI, wenn du sie selbst auswählst und abschickst. " +
+  "Nicht übermittelt werden dein Name, Geburtsdatum, Geräte- oder Konto-Kennungen und GPS-Daten, ebenso wenig Blutwerte, Umfänge und Blutdruck; einzelne Befundzeilen oder Bildausschnitte gehen nur an die KI, wenn du sie selbst auswählst und abschickst. " +
   "Selbst vergebene Übungs- und Routinennamen aus Hevy gehen unverändert mit; Notizen aus Routinen speichert Forma gar nicht erst.";
 
 /** Who receives the data under the given privacy settings, and what they may keep. */
