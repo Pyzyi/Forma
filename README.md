@@ -103,7 +103,7 @@ sudo docker compose logs forma | grep Setup-Code
 sudo docker compose pull && sudo docker compose up -d
 ```
 
-`latest` ist immer der neueste Stand. Für eine feste Version trägst du in der `docker-compose.yml` an **beiden** Stellen `ghcr.io/pyzyi/forma:v0.2.0` statt `:latest` ein. Updates, auch Sicherheitsupdates, kommen dann erst, wenn du die Nummer änderst.
+`latest` ist immer der neueste Stand. Für eine feste Version trägst du in der `docker-compose.yml` an **beiden** Stellen `ghcr.io/pyzyi/forma:v0.2.1` statt `:latest` ein. Updates, auch Sicherheitsupdates, kommen dann erst, wenn du die Nummer änderst.
 
 <details>
 <summary>Selbst bauen statt herunterladen</summary>

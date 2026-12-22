@@ -642,3 +642,72 @@ def test_full_sync_is_made_up_for(store: Store, integ: FakeIntegrations, monkeyp
     assert sync.full_due(7200)  # right after it
     store.update_sync_state("full", last_attempt=int(time.time()) - 1000, last_success=int(time.time()) - 2000)
     assert sync.full_due(7200)  # cut off by a restart
+
+
+# -- models that think before answering -------------------------------------------------------
+THINKERS = [
+    {"id": "mistralai/flash", "reasoning": {"mandatory": True, "supported_efforts": ["max", "high", "low"], "default_effort": "high"}},
+    {"id": "mistralai/medium", "reasoning": {"mandatory": False, "supported_efforts": ["high", "none"]}},
+    {"id": "mistralai/plain"},
+]
+
+
+def thinking_router(seen: list[dict[str, Any]], lookups: list[int], *, models_status: int = 200) -> OpenRouterClient:
+    """Behaves like OpenRouter: thinking uses up max_tokens first."""
+    needs = {"none": 0, "low": 1500, None: 3000}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path.endswith("/models"):
+            lookups.append(1)
+            return httpx.Response(models_status, json={"data": THINKERS})
+        body = json.loads(req.content)
+        seen.append(body)
+        thinks = body["model"] != "mistralai/plain"
+        starved = thinks and needs[body.get("reasoning", {}).get("effort")] >= body["max_tokens"]
+        content, finish = (None, "length") if starved else ("Hallo", "stop")
+        if body["stream"]:
+            chunk = {"choices": [{"delta": {"content": content}, "finish_reason": finish}]}
+            return httpx.Response(200, text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}, "finish_reason": finish}]})
+
+    return OpenRouterClient(ROUTER_KEY, transport=httpx.MockTransport(handler))
+
+
+@pytest.mark.parametrize(("model", "effort"), [("flash", "low"), ("medium", "none"), ("plain", None)])
+def test_thinking_leaves_room_for_the_answer(model: str, effort: str | None) -> None:
+    seen: list[dict[str, Any]] = []
+    lookups: list[int] = []
+    client = thinking_router(seen, lookups)
+    assert client.complete(f"mistralai/{model}", [], Privacy()) == "Hallo"
+    assert list(client.stream(f"mistralai/{model}", [], Privacy())) == ["Hallo"]
+    assert [b.get("reasoning", {}).get("effort") for b in seen] == [effort, effort]
+    assert (seen[0]["max_tokens"] > 5000) == (model == "flash")
+    assert len(lookups) == 1  # once a day, not per question
+
+
+def test_unknown_model_info_still_answers() -> None:
+    seen: list[dict[str, Any]] = []
+    lookups: list[int] = []
+    client = thinking_router(seen, lookups, models_status=500)
+    for _ in range(3):
+        assert client.complete("mistralai/flash", [], Privacy()) == "Hallo"
+    assert len(lookups) == 1 and "effort" not in seen[0]["reasoning"]
+
+
+@pytest.mark.parametrize("content", [None, "", "  ", []])
+def test_empty_answers_are_explained(content: Any) -> None:
+    reply = {"choices": [{"message": {"content": content}, "delta": {"content": content}, "finish_reason": "length"}]}
+    client = OpenRouterClient(ROUTER_KEY, transport=httpx.MockTransport(lambda r: httpx.Response(200, json=reply)))
+    with pytest.raises(IntegrationError, match="nachgedacht"):
+        client.complete("mistralai/plain", [], Privacy())
+    sse = f"data: {json.dumps(reply)}\n\n"
+    client = OpenRouterClient(ROUTER_KEY, transport=httpx.MockTransport(lambda r: httpx.Response(200, text=sse)))
+    with pytest.raises(IntegrationError, match="nachgedacht"):
+        list(client.stream("mistralai/plain", [], Privacy()))
+
+
+def test_answer_in_parts() -> None:
+    parts = [{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "Hal"}, {"type": "text", "text": "lo"}]
+    reply = {"choices": [{"message": {"content": parts}}]}
+    client = OpenRouterClient(ROUTER_KEY, transport=httpx.MockTransport(lambda r: httpx.Response(200, json=reply)))
+    assert client.complete("mistralai/plain", [], Privacy()) == "Hallo"

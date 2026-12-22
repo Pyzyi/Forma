@@ -190,7 +190,8 @@ def test_openrouter_request_is_privacy_preserving() -> None:
 
     with openrouter(handler) as c:
         assert c.complete("mistralai/mistral-small", [{"role": "user", "content": "hi"}], Privacy()) == "ok"
-    req = seen[0]
+    lookup, req = seen  # the public model list, without any data, then the question
+    assert lookup.method == "GET" and lookup.url.path.endswith("/models") and not lookup.content
     body = json.loads(req.content)
     assert body["provider"] == {"data_collection": "deny", "allow_fallbacks": False, "zdr": True, "only": ["mistral"]}
     assert "user" not in body
@@ -323,7 +324,7 @@ def test_openrouter_stream_is_capped() -> None:
     from app.integrations import openrouter as mod
 
     chunk = json.dumps({"choices": [{"delta": {"content": "a" * 1000}}]})
-    body = ("".join(f"data: {chunk}\n\n" for _ in range(2000))).encode()
+    body = ("".join(f"data: {chunk}\n\n" for _ in range(5000))).encode()
     assert len(body) > mod.MAX_STREAM_BYTES
     client = openrouter(lambda _req: httpx.Response(200, content=body))
     with pytest.raises(IntegrationError, match="abgebrochen"):

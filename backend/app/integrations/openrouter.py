@@ -12,6 +12,7 @@ sent, so requests carry nothing that identifies the person.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -64,8 +65,18 @@ def _error_message(resp: httpx.Response) -> IntegrationError:
 
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # model list / completion JSON
-MAX_STREAM_BYTES = 512 * 1024  # one streamed answer
+MAX_STREAM_BYTES = 4 * 1024 * 1024  # one streamed answer, including empty chunks while the model thinks
 STREAM_DEADLINE_S = 180.0  # wall clock for a whole streamed answer
+
+# Thinking counts against max_tokens. Models that cannot skip it get this much
+# on top; otherwise nothing would be left for the answer.
+THINKING_TOKENS = 8000
+_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")  # least first
+_MODELS_TTL_S = 24 * 3600
+_RETRY_S = 600
+# model -> (valid until, least thinking effort or None if it does not think); public data, shared by all clients
+_effort_cache: dict[str, tuple[float, str | None]] = {}
+_UNKNOWN = "unknown"
 
 
 USAGE_FIELDS = {
@@ -76,6 +87,34 @@ USAGE_FIELDS = {
     "limit": "limit",
     "limit_remaining": "limit_remaining",
 }
+
+
+def _least_effort(model: dict[str, Any]) -> str | None:
+    """The least thinking a model of the public list allows."""
+    info = model.get("reasoning")
+    if not isinstance(info, dict):
+        return None
+    offered = info.get("supported_efforts")
+    efforts = [e for e in _EFFORTS if not isinstance(offered, list) or e in offered]
+    if info.get("mandatory"):
+        efforts = [e for e in efforts if e != "none"]
+    elif "none" not in efforts:
+        efforts.insert(0, "none")
+    return efforts[0] if efforts else _UNKNOWN
+
+
+def _answer_text(content: Any) -> str:
+    """Plain text, or the text parts of a list of parts."""
+    if isinstance(content, str):
+        return content
+    parts = [p.get("text") for p in as_list(content) if isinstance(p, dict) and p.get("type") == "text"]
+    return "".join(p for p in parts if isinstance(p, str))
+
+
+def _no_answer(finish: Any) -> IntegrationError:
+    if finish == "length":
+        return IntegrationError("Das Modell hat nur nachgedacht und nicht geantwortet. Wähle in den Einstellungen ein anderes Modell.")
+    return IntegrationError("Das Modell lieferte keine Antwort. Versuche es noch einmal oder wähle ein anderes Modell.")
 
 
 def _cost(reply: dict[str, Any]) -> float | None:
@@ -137,12 +176,14 @@ class OpenRouterClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None, deadline_s: float = STREAM_DEADLINE_S) -> bytes:
+    def _request(
+        self, method: str, path: str, body: dict[str, Any] | None = None, deadline_s: float = STREAM_DEADLINE_S, read_s: float = 90.0
+    ) -> bytes:
         """Non-streaming request whose response is capped in size and total time."""
         end = time.monotonic() + deadline_s
         try:
             with self._http.stream(
-                method, path, json=body, timeout=httpx.Timeout(min(90.0, deadline_s), connect=min(10.0, deadline_s))
+                method, path, json=body, timeout=httpx.Timeout(min(read_s, deadline_s), connect=min(10.0, deadline_s))
             ) as resp:
                 if resp.status_code != 200:
                     raise _error_message(resp)  # the body is neither read nor needed
@@ -175,6 +216,7 @@ class OpenRouterClient:
             mid = text(m.get("id"), 100) if isinstance(m, dict) else None
             if not mid or not MODEL_RE.fullmatch(mid) or mid.endswith(":free"):
                 continue
+            _effort_cache[mid] = (time.monotonic() + _MODELS_TTL_S, _least_effort(m))
             pricing = as_dict(m.get("pricing"))
             models.append(
                 {
@@ -190,36 +232,51 @@ class OpenRouterClient:
         models.sort(key=lambda x: int(x["created"]), reverse=True)
         return models
 
+    def _effort(self, model: str) -> str | None:
+        """Least thinking effort of ``model``; looked up once a day."""
+        until, effort = _effort_cache.get(model, (0.0, _UNKNOWN))
+        if time.monotonic() < until:
+            return effort
+        _effort_cache[model] = (time.monotonic() + _RETRY_S, effort)  # kept if the lookup fails
+        with contextlib.suppress(IntegrationError):  # the request itself reports what is wrong
+            self.mistral_models()
+        return _effort_cache[model][1]
+
     def _body(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int, stream: bool) -> dict[str, Any]:
-        return {
-            "model": validate_model(model),
+        effort = self._effort(validate_model(model))
+        body: dict[str, Any] = {
+            "model": model,
             "messages": messages,
-            "max_tokens": max_tokens,
+            "max_tokens": max_tokens if effort in (None, "none") else max_tokens + THINKING_TOKENS,
             "temperature": 0.4,
             "stream": stream,
             "provider": privacy.provider_block(),
         }
+        if effort is not None:
+            body["reasoning"] = {"exclude": True} if effort == _UNKNOWN else {"effort": effort, "exclude": True}
+        return body
 
     def complete(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 900) -> str:
-        raw = self._request("POST", "/chat/completions", self._body(model, messages, privacy, max_tokens, False))
+        raw = self._request("POST", "/chat/completions", self._body(model, messages, privacy, max_tokens, False), read_s=STREAM_DEADLINE_S)
         data = as_dict(_json(raw))
         self.last_cost = _cost(data)
         if data.get("error"):
             raise IntegrationError("Das Modell hat einen Fehler gemeldet.")
-        content = dig(data, "choices", 0, "message", "content")
-        if not isinstance(content, str):
-            raise IntegrationError("Das Modell lieferte keine Antwort.")
+        content = _answer_text(dig(data, "choices", 0, "message", "content"))
+        if not content.strip():
+            raise _no_answer(dig(data, "choices", 0, "finish_reason"))
         return content
 
     def stream(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 1200) -> Iterator[str]:
         body = self._body(model, messages, privacy, max_tokens, True)
+        answered, finish = False, None
         try:
             with self._http.stream("POST", "/chat/completions", json=body) as resp:
                 if resp.status_code != 200:
                     raise _error_message(resp)  # the body is neither read nor needed
                 for data in _sse_data(resp.iter_bytes()):
                     if data == "[DONE]":
-                        return
+                        break
                     try:
                         chunk = as_dict(json.loads(data))
                     except (ValueError, RecursionError):
@@ -228,7 +285,11 @@ class OpenRouterClient:
                     if chunk.get("error"):
                         raise IntegrationError("Das Modell hat die Antwort abgebrochen.")
                     delta = dig(chunk, "choices", 0, "delta", "content")
+                    finish = dig(chunk, "choices", 0, "finish_reason") or finish
                     if isinstance(delta, str) and delta:
+                        answered = answered or bool(delta.strip())
                         yield delta
         except httpx.HTTPError as exc:
             raise IntegrationError("Die Verbindung zu OpenRouter wurde unterbrochen.") from exc
+        if not answered:
+            raise _no_answer(finish)

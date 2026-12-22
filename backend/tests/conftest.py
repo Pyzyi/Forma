@@ -101,3 +101,10 @@ def store(tmp_path: Path) -> Store:
     db = Database(tmp_path / "unit.db")
     db.migrate()
     return Store(db, KeyRing(os.urandom(32)))
+
+
+@pytest.fixture(autouse=True)
+def _fresh_model_info() -> None:
+    from app.integrations import openrouter
+
+    openrouter._effort_cache.clear()
