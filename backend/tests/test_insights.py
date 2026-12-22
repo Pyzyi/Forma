@@ -197,10 +197,15 @@ def test_training_after_midnight_belongs_to_the_evening(store: Store) -> None:
 
 def test_odd_stored_values_do_no_harm(store: Store) -> None:
     fill(store, 120, -5)
-    for d, x in enumerate(
-        ({"sleep": []}, {"sleep": {"total_s": None}}, {"steps": "9"}, {"stress_medium_s": "x"}, {"hrv": {"last_night": None}}), 3
-    ):
-        store.upsert_daily(ago(d), x)
+    odd: list[dict[str, Any]] = [
+        {"sleep": []},
+        {"sleep": {"total_s": None}},
+        {"steps": "9"},
+        {"stress_medium_s": "x"},
+        {"hrv": {"last_night": None}},
+    ]
+    for d, values in enumerate(odd, 3):
+        store.upsert_daily(ago(d), values)
     assert "sleep_h-stress" in {x["key"] for x in view(store)["found"]}
 
 
