@@ -4,9 +4,17 @@
     value = $bindable(),
     label,
   }: { options: { value: T; label: string }[]; value: T; label: string } = $props();
+
+  /** On a narrow screen the row scrolls: the chosen option is always in view. */
+  let root = $state<HTMLDivElement | null>(null);
+  $effect(() => {
+    void value;
+    const on = root?.querySelector<HTMLElement>("[aria-checked=true]");
+    if (root && on && root.scrollWidth > root.clientWidth) root.scrollLeft = on.offsetLeft - (root.clientWidth - on.offsetWidth) / 2;
+  });
 </script>
 
-<div class="seg" role="radiogroup" aria-label={label}>
+<div bind:this={root} class="seg" role="radiogroup" aria-label={label}>
   {#each options as opt (opt.value)}
     <button
       type="button"
@@ -19,6 +27,7 @@
 
 <style>
   .seg {
+    position: relative;
     display: inline-flex;
     padding: 3px;
     border-radius: 999px;

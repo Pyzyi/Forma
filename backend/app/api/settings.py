@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -33,6 +34,7 @@ DEFAULTS: dict[str, Any] = {
     "ai_consent_at": None,
     # Sending the training plan came later and needs its own yes; None: never asked.
     "ai_share_plan": None,
+    "ai_share_nutrition": None,
     "ai_history_after": 0,  # chat messages up to this id are no longer sent along
     "retention_days": 730,
     "theme": "dark",
@@ -47,6 +49,7 @@ class SettingsUpdate(BaseModel):
     ai_only_mistral: bool | None = None
     ai_consent: bool | None = None
     ai_share_plan: bool | None = None
+    ai_share_nutrition: bool | None = None
     retention_days: Annotated[int, Field(ge=0, le=3650)] | None = None
     theme: Literal["dark", "light", "system"] | None = None
     sync_minutes: Literal[5, 15, 30, 60] | None = None
@@ -84,13 +87,21 @@ def update_settings(body: SettingsUpdate, request: Request, ctx: Ctx, _: AuthSes
         if "ai_consent" in changes:
             changes["ai_consent_at"] = int(datetime.now(UTC).timestamp()) if changes["ai_consent"] else None
             ctx.store.audit("privacy.ai_consent_" + ("given" if changes["ai_consent"] else "withdrawn"))
-        if "ai_share_plan" in changes and changes["ai_share_plan"] != current["ai_share_plan"]:
-            ctx.store.audit("privacy.ai_plan_" + ("shared" if changes["ai_share_plan"] else "withheld"))
-            if current["ai_share_plan"]:  # withdrawn: earlier answers may quote the plan
-                with ctx.guard.change(guard.COACH):  # also one that is still streaming
-                    changes["ai_history_after"] = ctx.store.last_coach_message_id()
+        withdrawn = False
+        for what in ("plan", "nutrition"):
+            field = f"ai_share_{what}"
+            if field not in changes or changes[field] == current[field]:
+                continue
+            ctx.store.audit(f"privacy.ai_{what}_" + ("shared" if changes[field] else "withheld"))
+            if current[field]:  # withdrawn: earlier answers may quote it
+                withdrawn = True
+        # Also an answer that is still streaming is not stored: it saw the old permission.
+        with ctx.guard.change(guard.COACH) if withdrawn else nullcontext():
+            if withdrawn:
+                changes["ai_history_after"] = ctx.store.last_coach_message_id()
+            if changes:
+                ctx.store.set_settings(changes)
         if changes:
-            ctx.store.set_settings(changes)
             ctx.store.audit("settings.updated", ",".join(sorted(changes))[:200])
     return get_settings(ctx, _)
 
@@ -129,6 +140,7 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
             "routines": ctx.store.get_routines(),
             "training_plan": ctx.store.get_plan(),
             "lab_reports": ctx.store.get_lab_reports(),
+            "nutrition": ctx.store.get_nutrition_range(far_past, far_future),
             "coach_messages": ctx.store.get_coach_messages(limit=100_000),
             "coach_briefs": ctx.store.get_all_briefs(),
             "sync_state": ctx.store.get_all_sync_state(),

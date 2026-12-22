@@ -1,7 +1,7 @@
 <script lang="ts">
   import { ApiError, del, get, post, put } from "../../api";
   import { app } from "../../app.svelte";
-  import { NOT_SHARED, PLAN_DATA, SHARED_DATA, recipients } from "../../consent";
+  import { NOT_SHARED, NUTRITION_DATA, PLAN_DATA, SHARED_DATA, recipients } from "../../consent";
   import { n } from "../../format";
   import type { AiModel, Connections, Settings } from "../../types";
   import Icon from "../Icon.svelte";
@@ -88,8 +88,9 @@
 
   const ctxLabel = (m: AiModel) => (m.context_length ? `${Math.round(m.context_length / 1000)}k Kontext` : "Kontext unbekannt");
   const current = $derived(models.find((m) => m.id === settings.ai_model));
-  // Before the first consent the text below covers the plan, so agreeing includes it.
+  // Before the first consent the text below covers both, so agreeing includes them.
   const plan = $derived(settings.ai_share_plan ?? !settings.ai_consent);
+  const nutrition = $derived(settings.ai_share_nutrition ?? !settings.ai_consent);
   const consentDate = $derived(settings.ai_consent_at ? new Date(settings.ai_consent_at * 1000).toLocaleString("de-DE") : null);
 </script>
 
@@ -145,7 +146,7 @@
       hint={settings.ai_consent
         ? `Erteilt am ${consentDate}. Widerruf jederzeit möglich – der Coach ist dann deaktiviert.`
         : "Der Coach bleibt deaktiviert, bis du einwilligst."}
-      onchange={(v) => update(v ? { ai_consent: true, ai_share_plan: plan } : { ai_consent: false }, v ? "Einwilligung erteilt" : "Einwilligung widerrufen")}
+      onchange={(v) => update(v ? { ai_consent: true, ai_share_plan: plan, ai_share_nutrition: nutrition } : { ai_consent: false }, v ? "Einwilligung erteilt" : "Einwilligung widerrufen")}
     />
     <hr class="divider" />
     <Toggle
@@ -155,7 +156,14 @@
       onchange={(v) => update({ ai_share_plan: v })}
     />
     <hr class="divider" />
-    <p class="hint">Übermittelt werden an {recipients(settings.ai_only_mistral, settings.ai_zdr)}: {SHARED_DATA}{plan ? `; ${PLAN_DATA}` : ""}. {NOT_SHARED}</p>
+    <Toggle
+      bind:checked={() => nutrition, () => {}}
+      label="Ernährung einbeziehen"
+      hint="Der Coach kennt dann deine Durchschnitte bei Kalorien und Makronährstoffen, keine einzelnen Mahlzeiten. Beim Ausschalten gehen auch bisherige Chatnachrichten nicht mehr mit."
+      onchange={(v) => update({ ai_share_nutrition: v })}
+    />
+    <hr class="divider" />
+    <p class="hint">Übermittelt werden an {recipients(settings.ai_only_mistral, settings.ai_zdr)}: {SHARED_DATA}{plan ? `; ${PLAN_DATA}` : ""}{nutrition ? `; ${NUTRITION_DATA}` : ""}. {NOT_SHARED}</p>
     <div><SharedData /></div>
   </div>
 </section>

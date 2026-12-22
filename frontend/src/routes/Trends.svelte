@@ -16,6 +16,8 @@
     zeroBased?: boolean;
     /** true = lower values are better (shown in delta colouring). */
     lowerBetter?: boolean;
+    /** Neither more nor less is better as such. */
+    neutral?: boolean;
     sum?: boolean;
   };
 
@@ -26,7 +28,8 @@
     { key: "sleep_h", title: "Schlafdauer", unit: "h", color: "var(--c-sleep)", kind: "bar", digits: 1, zeroBased: true },
     { key: "load", title: "Trainingsbelastung", unit: "", color: "var(--c-load)", kind: "bar", zeroBased: true, sum: true },
     { key: "steps", title: "Schritte", unit: "", color: "var(--c-activity)", kind: "bar", zeroBased: true },
-    { key: "weight", title: "Gewicht", unit: "kg", color: "var(--text-2)", digits: 1 },
+    { key: "calories_eaten", title: "Gegessen", unit: "kcal", color: "var(--c-activity)", kind: "bar", zeroBased: true, neutral: true },
+    { key: "weight", title: "Gewicht", unit: "kg", neutral: true, color: "var(--text-2)", digits: 1 },
     { key: "vo2max", title: "VO2max", unit: "", color: "var(--c-hrv)" },
     { key: "stress", title: "Stress", unit: "", color: "var(--c-stress)", lowerBetter: true, zeroBased: true },
     { key: "body_battery", title: "Body Battery (Hoch)", unit: "", color: "var(--c-battery)", zeroBased: true },
@@ -107,7 +110,7 @@
             </div>
             {#if s.change !== null && Math.abs(s.change) >= 0.5}
               {const good = $derived(m.lowerBetter ? s.change < 0 : s.change > 0)}
-              <span class={["trend", { good, bad: !good }]} title="Zweite Hälfte des Zeitraums gegenüber der ersten">
+              <span class={["trend", { good: good && !m.neutral, bad: !good && !m.neutral }]} title="Zweite Hälfte des Zeitraums gegenüber der ersten">
                 {s.change > 0 ? "▲" : "▼"} {n(Math.abs(s.change), 1)} %
               </span>
             {/if}

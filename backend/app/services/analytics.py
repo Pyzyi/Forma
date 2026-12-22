@@ -323,6 +323,8 @@ class Analytics:
             "step_goal": current.get("step_goal"),
             "calories_total": current.get("calories_total"),
             "calories_active": current.get("calories_active"),
+            "calories_eaten": current.get("calories_eaten") or None,
+            "calories_goal": current.get("calories_goal") or None,
             "stress_avg": current.get("stress_avg"),
             "body_battery": {k: current.get(f"body_battery_{k}") for k in ("high", "low", "latest", "charged", "drained")},
             "spo2_avg": current.get("spo2_avg"),

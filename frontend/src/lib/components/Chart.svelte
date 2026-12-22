@@ -14,6 +14,8 @@
     labelFormat = shortDate,
     highlightLast = true,
     dots = null,
+    dotsLabel = "gemessen",
+    pale = null,
   }: {
     values: (number | null)[];
     labels: string[];
@@ -26,8 +28,11 @@
     zeroBased?: boolean;
     labelFormat?: (label: string) => string;
     highlightLast?: boolean;
-    /** Single measurements behind a smoothed line, same length as ``values``. */
+    /** Second value per slot, same length as ``values``: dots behind a smoothed line, ticks across bars. */
     dots?: (number | null)[] | null;
+    dotsLabel?: string;
+    /** Bars drawn pale, e.g. incomplete days. */
+    pale?: boolean[] | null;
   } = $props();
 
   const uid = $props.id();
@@ -187,10 +192,15 @@
               height={Math.max(1, P.t + innerH - y(Math.max(v, yLo)))}
               rx={Math.min(5, barW / 2)}
               style:fill={color}
-              style:opacity={hover === null ? (highlightLast && i !== lastIdx ? 0.55 : 1) : hover === i ? 1 : 0.35}
+              style:opacity={hover === null ? (pale ? (pale[i] ? 0.3 : 1) : highlightLast && i !== lastIdx ? 0.55 : 1) : hover === i ? 1 : 0.35}
             />
           {/if}
         {/each}
+        {#if dots}
+          {#each dots as v, i (i)}
+            {#if typeof v === "number"}<line x1={x(i) - slot * 0.42} x2={x(i) + slot * 0.42} y1={y(v)} y2={y(v)} class="tick" />{/if}
+          {/each}
+        {/if}
       {:else}
         <path d={area} style:fill={`url(#g-${uid})`} />
         <path d={line} fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" style:stroke={color} />
@@ -209,7 +219,7 @@
       {/if}
 
       {#each xLabelIdx as i (i)}
-        <text x={x(i)} y={height - 6} text-anchor={i === 0 && kind === "line" ? "start" : i === labels.length - 1 && kind === "line" ? "end" : "middle"} class="axis">
+        <text x={x(i)} y={height - 6} text-anchor={i === 0 && (kind === "line" || x(i) < 40) ? "start" : i === labels.length - 1 && kind === "line" ? "end" : "middle"} class="axis">
           {labelFormat(labels[i])}
         </text>
       {/each}
@@ -224,7 +234,7 @@
     {#if hover !== null}
       <div class="tip" style:left={`${tipLeft}px`}>
         <span class="tip-val num">{typeof values[hover] === "number" ? `${n(values[hover], digits)}${unit ? ` ${unit}` : ""}` : "keine Daten"}</span>
-        {#if dots && typeof dots[hover] === "number"}<span class="tip-label num">gemessen {n(dots[hover], digits)}{unit ? ` ${unit}` : ""}</span>{/if}
+        {#if dots && typeof dots[hover] === "number"}<span class="tip-label num">{dotsLabel} {n(dots[hover], digits)}{unit ? ` ${unit}` : ""}</span>{/if}
         <span class="tip-label">{labelFormat(labels[hover])}</span>
       </div>
     {/if}
@@ -262,6 +272,11 @@
   .raw {
     fill: var(--text-3);
     opacity: 0.6;
+  }
+  .tick {
+    stroke: var(--text);
+    stroke-width: 2;
+    stroke-linecap: round;
   }
   .dot {
     stroke: var(--card);

@@ -31,6 +31,7 @@ _ENCRYPTED = (
     ("routines", "id", "payload_enc", "routine"),
     ("training_plan", "id", "payload_enc", "plan"),
     ("lab_reports", "id", "payload_enc", "lab"),
+    ("nutrition_days", "day", "payload_enc", "nutrition"),
     ("coach_messages", "id", "content_enc", "coach"),
     ("coach_briefs", "day", "content_enc", "brief"),
 )
@@ -49,6 +50,7 @@ AUDIT_ROUTINE_EVENTS = (
     "body.deleted",
     "labs.read",
     "labs.saved",
+    "nutrition.imported",
 )
 AUDIT_KEEP_ROUTINE = 300
 AUDIT_KEEP_FAILURES = 500
@@ -456,6 +458,30 @@ class Store:
             c.execute("DELETE FROM lab_files WHERE report_id = ?", (report_id,))
         self.db.checkpoint()
 
+    # -- nutrition ----------------------------------------------------------
+    def replace_nutrition(self, days: dict[str, dict[str, Any]], complete: bool = True) -> None:
+        """An export is complete for its period: what it no longer contains is gone.
+        Not so if some of its rows were unreadable; then only the given days change."""
+        blobs = [(d, self.keys.data.encrypt_json(x, f"nutrition:{d}")) for d, x in days.items()]
+        with self.db.tx() as c:
+            if complete:
+                c.execute("DELETE FROM nutrition_days WHERE day BETWEEN ? AND ?", (min(days), max(days)))
+            c.executemany("INSERT OR REPLACE INTO nutrition_days(day, payload_enc) VALUES(?, ?)", blobs)
+        self.db.checkpoint()
+
+    def get_nutrition_range(self, start: str, end: str) -> dict[str, dict[str, Any]]:
+        rows = self.db.conn().execute("SELECT day, payload_enc FROM nutrition_days WHERE day BETWEEN ? AND ? ORDER BY day", (start, end))
+        return {r["day"]: x for r, x in self._open(rows.fetchall(), "nutrition_days", "day", "payload_enc", "nutrition")}
+
+    def nutrition_span(self) -> dict[str, Any] | None:
+        row = self.db.conn().execute("SELECT MIN(day) AS first, MAX(day) AS last, COUNT(*) AS days FROM nutrition_days").fetchone()
+        return dict(row) if row["days"] else None
+
+    def delete_nutrition(self) -> None:
+        with self.db.tx() as c:
+            c.execute("DELETE FROM nutrition_days")
+        self.db.checkpoint()
+
     # -- exercise templates ----------------------------------------------
     def upsert_templates(self, templates: list[dict[str, Any]]) -> None:
         with self.db.tx() as c:
@@ -642,8 +668,8 @@ class Store:
         return n
 
     def purge_before(self, day: str, ts: int) -> int:
-        """Synced data and coach history. What the user entered (own measurements,
-        laboratory reports) cannot be fetched again and stays until they delete it."""
+        """Synced data and coach history. What the user entered or uploaded (own
+        measurements, laboratory reports, nutrition) cannot be fetched again and stays until they delete it."""
         with self.db.tx() as c:
             n = c.execute("DELETE FROM daily_metrics WHERE day < ?", (day,)).rowcount
             n += c.execute("DELETE FROM activities WHERE start_ts < ?", (ts,)).rowcount
@@ -679,6 +705,7 @@ class Store:
                 "training_plan",
                 "lab_files",
                 "lab_reports",
+                "nutrition_days",
                 "coach_messages",
                 "coach_briefs",
                 "sync_state",
@@ -698,6 +725,7 @@ class Store:
                 "training_plan",
                 "lab_files",
                 "lab_reports",
+                "nutrition_days",
                 "coach_messages",
                 "coach_briefs",
                 "sync_state",

@@ -56,9 +56,13 @@ Forma holt deine Routinen aus Hevy (nur lesend) und macht daraus einen Plan: an 
 
 <img src="docs/assets/plan.webp" alt="Trainingsplan mit den nächsten Einheiten, letzten Gewichten und der Trainingswoche" width="100%">
 
-### Körper: Maße und Blutwerte
+### Körper: Maße, Ernährung und Blutwerte
 
 Gewicht mit geglättetem Trend, Umfänge, Körperfett (je Messmethode getrennt) und Blutdruck. Was Garmin und Hevy an Gewicht, Körperfett und Umfängen kennen, übernimmt Forma automatisch, den Rest trägst du ein. Laborbefunde lädst du als PDF hoch: Forma liest digitale PDFs direkt auf deinem Server, du prüfst die Werte vor dem Speichern und siehst danach ihren Verlauf neben dem Referenzbereich deines Labors. Bei Scans und Fotos rahmst du die Tabelle ein; nur dieser Ausschnitt geht an die KI, Name und Anschrift bleiben draußen. Zwei Mistral-Modelle lesen ihn unabhängig voneinander, und Forma markiert jeden Unterschied.
+
+Gegessene Kalorien kommen automatisch über Garmin, wenn dort MyFitnessPal verbunden ist. Eiweiß, Kohlenhydrate und Fett je Mahlzeit liest Forma aus der Export-Datei von MyFitnessPal. Daraus siehst du, was du isst und was du verbrauchst, wie viel Eiweiß pro Kilogramm es ist, und deinen tatsächlichen Kalorienbedarf aus Essen und Gewichtsverlauf, mit ehrlicher Spanne und erst, wenn genug Tage vorliegen.
+
+<img src="docs/assets/ernaehrung.webp" alt="Ernährung mit gegessenen und verbrauchten Kalorien, Makronährstoffen und Kalorienbedarf" width="100%">
 
 <table>
   <tr>
@@ -93,7 +97,7 @@ Das **Onboarding** führt durch Verbindungen, Profil und Ziele. Werte, die Garmi
 
 <sub>Alle Bilder zeigen den Demo-Modus mit erfundenen Daten.</sub>
 
-> Forma ist kein Medizinprodukt. Die Auswertungen dienen der Trainingssteuerung, nicht der Diagnose; auffällige Blutwerte gehören in ärztliche Hände. Forma steht in keiner Verbindung zu Garmin, Hevy, OpenRouter oder Mistral AI.
+> Forma ist kein Medizinprodukt. Die Auswertungen dienen der Trainingssteuerung, nicht der Diagnose; auffällige Blutwerte gehören in ärztliche Hände. Forma steht in keiner Verbindung zu Garmin, Hevy, OpenRouter, Mistral AI oder MyFitnessPal.
 
 ## Installation
 
@@ -120,7 +124,7 @@ sudo docker compose logs forma | grep Setup-Code
 sudo docker compose pull && sudo docker compose up -d
 ```
 
-`latest` ist immer der neueste Stand. Für eine feste Version trägst du in der `docker-compose.yml` an **beiden** Stellen `ghcr.io/pyzyi/forma:v0.5.0` statt `:latest` ein. Updates, auch Sicherheitsupdates, kommen dann erst, wenn du die Nummer änderst.
+`latest` ist immer der neueste Stand. Für eine feste Version trägst du in der `docker-compose.yml` an **beiden** Stellen `ghcr.io/pyzyi/forma:v0.6.0` statt `:latest` ein. Updates, auch Sicherheitsupdates, kommen dann erst, wenn du die Nummer änderst.
 
 <details>
 <summary>Selbst bauen statt herunterladen</summary>
@@ -174,7 +178,7 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel bewusst get
 
 - **Verschlüsselung at rest**: Zugangsdaten *und* Gesundheitsdaten sind feldweise mit AES-256-GCM verschlüsselt (getrennte Schlüssel pro Zweck, gebunden an den Datensatz).
 - **Ein Konto, kein Fremdzugriff**: Argon2id-Passwörter, gehashte Sitzungs-Tokens, CSRF-Schutz, Login-Bremse und Host-Validierung. Dazu eine strikte Content Security Policy ohne Inline-Skripte und keine Drittanbieter-Ressourcen (Schrift und Diagramme sind selbst gehostet).
-- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Trainingsbelastung und Bestwerte, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO; der Trainingsplan nur mit eigener Freigabe. Blutwerte, Umfänge und Blutdruck gehen nicht an den Coach; einzelne Zeilen eines Befunds, die Forma nicht zuordnen kann, gehen nur an die KI, wenn du sie auswählst und abschickst. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird immer mit `data_collection: deny` aufgerufen; `zdr` und `only: ["mistral"]` sind voreingestellt und nur mit erneuter Einwilligung abschaltbar.
+- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Trainingsbelastung und Bestwerte, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO; Trainingsplan und Ernährung (nur Durchschnitte) jeweils nur mit eigener Freigabe. Blutwerte, Umfänge und Blutdruck gehen nicht an den Coach; einzelne Zeilen eines Befunds, die Forma nicht zuordnen kann, gehen nur an die KI, wenn du sie auswählst und abschickst. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird immer mit `data_collection: deny` aufgerufen; `zdr` und `only: ["mistral"]` sind voreingestellt und nur mit erneuter Einwilligung abschaltbar.
 - **Betroffenenrechte eingebaut**: Datenexport (JSON), Löschung der Gesundheitsdaten oder des gesamten Kontos (inkl. Schlüsselrotation), einstellbare Aufbewahrungsfrist und ein Audit-Log.
 - **Gehärteter Container**: kein Root, schreibgeschütztes Dateisystem, keine Capabilities, Speicher- und CPU-Limits, hash-verifizierte Abhängigkeiten.
 
@@ -208,7 +212,7 @@ backend/app/
   core/          Krypto, Authentifizierung, HTTP-Sicherheit, Rate-Limits
   db/            SQLite-Zugriff (WAL, secure_delete), verschlüsselter Store
   integrations/  Garmin, Hevy, OpenRouter (+ Fakes für Demo und Tests)
-  services/      Sync, Profil-Herkunft, Analytik, Körper, Laborbefunde, Coach (Datenminimierung)
+  services/      Sync, Profil-Herkunft, Analytik, Körper, Ernährung, Laborbefunde, Coach (Datenminimierung)
   api/           FastAPI-Routen
 frontend/src/
   lib/           API-Client, Router, Design-System, Diagramme

@@ -290,6 +290,7 @@
           <div class="act-list">
             <div><span class="num strong">{n(data.steps)}</span><span class="tiny faint"> / {n(data.step_goal)} Schritte</span></div>
             <div><span class="num strong">{n(data.calories_active)}</span><span class="tiny faint"> aktive kcal · {n(data.calories_total)} gesamt</span></div>
+            {#if data.calories_eaten}<div><span class="num strong">{n(data.calories_eaten)}</span><span class="tiny faint">{data.calories_goal ? ` / ${n(data.calories_goal)}` : ""} kcal gegessen</span></div>{/if}
             <div><span class="num strong">{n(data.intensity_minutes_week)}</span><span class="tiny faint"> / 150 Intensitätsminuten (7 T)</span></div>
           </div>
         </div>

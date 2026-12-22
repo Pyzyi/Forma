@@ -98,6 +98,9 @@ class FakeGarminSession:
             "distance_m": int(7000 + r.gauss(0, 1500)),
             "calories_total": int(2600 + r.gauss(0, 250)),
             "calories_active": int(700 + r.gauss(0, 200)),
+            # A diary with gaps: some days are missing, today is not finished.
+            "calories_eaten": 1420 if n == 0 else 0 if r.random() < 0.12 else int(2450 + r.gauss(0, 220)),
+            "calories_goal": 2500,
             "floors": max(0, int(r.gauss(10, 4))),
             "resting_hr": rhr,
             "min_hr": rhr - 4,

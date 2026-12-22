@@ -16,6 +16,7 @@ from .services.analytics import Analytics
 from .services.body import BodyService
 from .services.coach import CoachService
 from .services.labs import LabService
+from .services.nutrition import NutritionService
 from .services.plan import PlanService
 from .services.profile import ProfileService
 from .services.sync import SyncEngine
@@ -37,6 +38,7 @@ class AppContext:
     plan: PlanService
     body: BodyService
     labs: LabService
+    nutrition: NutritionService
     coach: CoachService
     ai_limiter: RateLimiter
     guard: WriteGuard
@@ -78,6 +80,7 @@ def build_context(settings: Settings) -> AppContext:
         plan=PlanService(store),
         body=BodyService(store),
         labs=LabService(store),
+        nutrition=NutritionService(store),
         coach=CoachService(store, analytics),
         ai_limiter=RateLimiter(limit=20, window_s=60),
         guard=guard,

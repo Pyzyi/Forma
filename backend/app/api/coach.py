@@ -57,6 +57,7 @@ def coach_status(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
         "model": s.get("ai_model"),
         # The user agreed before Forma had a training plan: ask once whether it may be sent.
         "ask_plan": bool(s.get("ai_consent")) and s.get("ai_share_plan") is None and ctx.store.get_plan() is not None,
+        "ask_nutrition": bool(s.get("ai_consent")) and s.get("ai_share_nutrition") is None and ctx.nutrition.has_data(),
     }
 
 

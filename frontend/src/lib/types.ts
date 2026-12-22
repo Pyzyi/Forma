@@ -155,6 +155,8 @@ export interface Dashboard {
   step_goal: number | null;
   calories_total: number | null;
   calories_active: number | null;
+  calories_eaten: number | null;
+  calories_goal: number | null;
   stress_avg: number | null;
   body_battery: Partial<Record<"high" | "low" | "latest" | "charged" | "drained", number | null>>;
   spo2_avg: number | null;
@@ -259,6 +261,7 @@ export interface Settings {
   ai_consent_at: number | null;
   /** Null: never asked (consent from before there was a training plan). */
   ai_share_plan: boolean | null;
+  ai_share_nutrition: boolean | null;
   retention_days: number;
   theme: "dark" | "light" | "system";
   sync_minutes: 5 | 15 | 30 | 60;
@@ -305,6 +308,41 @@ export type BodyData = {
   fat_range: { low: number; high: number; methods: FatMethod[] } | null;
   next_girth: string | null;
   entries: BodyEntry[];
+};
+
+type Nutrients = "kcal" | "protein_g" | "carbs_g" | "fat_g" | "fiber_g" | "sugar_g";
+export type NutritionAverage = Record<Nutrients | "burned" | "balance" | "protein_per_kg", number | null> & { days: number; of: number; left_out: number; burned_days: number; macro_days: number };
+export type NutritionDay = Record<Nutrients, number | null> & {
+  day: string;
+  source: "garmin" | "import";
+  state: "ok" | "partial" | "excessive" | "open";
+  meals: ({ name: string } & Partial<Record<Nutrients, number>>)[];
+};
+export type NutritionData = {
+  has_data: boolean;
+  days: string[];
+  eaten: (number | null)[];
+  states: (NutritionDay["state"] | null)[];
+  burned: (number | null)[];
+  protein: (number | null)[];
+  today: { kcal: number | null; goal: number | null; burned: number | null };
+  week: NutritionAverage;
+  month: NutritionAverage;
+  need: {
+    value: number | null;
+    margin?: number;
+    eaten?: number;
+    kg_week?: number;
+    logged: number;
+    logged_needed: number;
+    weighings: number;
+    weighings_needed: number;
+    reason: "logged" | "weighings" | "changing" | "noisy" | null;
+  };
+  weight_kg: number | null;
+  protein_range: { low: number; high: number };
+  recent: NutritionDay[];
+  imported: { first: string; last: string; days: number } | null;
 };
 
 export type LabStatus = "low" | "in" | "high" | null;

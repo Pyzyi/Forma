@@ -8,11 +8,12 @@
   import ExerciseList from "./ExerciseList.svelte";
   import Icon from "./Icon.svelte";
   import Modal from "./Modal.svelte";
-  import PlanConsent from "./PlanConsent.svelte";
+  import ShareConsent from "./ShareConsent.svelte";
   import PlanEditor from "./PlanEditor.svelte";
 
   let data = $state.raw<PlanData | null>(null);
   let askConsent = $state(false);
+  let answered = false;
   let error = $state<string | null>(null);
   /** The plan the editor starts from; undefined while it is closed. */
   let editing = $state.raw<Plan | null | undefined>(undefined);
@@ -35,7 +36,7 @@
       const [plan, coach] = await Promise.all([get<PlanData>("/api/training/plan"), get<{ ask_plan: boolean }>("/api/coach/status").catch(() => null)]);
       if (id !== seq) return; // a save or a newer request was faster
       data = plan;
-      askConsent = coach?.ask_plan ?? false;
+      askConsent = !answered && (coach?.ask_plan ?? false);
       error = null;
     } catch (e) {
       if (id === seq) error = e instanceof ApiError ? e.message : "Der Plan konnte nicht geladen werden.";
@@ -112,7 +113,7 @@
   </section>
 {:else}
   <div class="stack">
-    {#if askConsent && editing === undefined}<PlanConsent onanswer={() => (askConsent = false)} />{/if}
+    {#if askConsent && editing === undefined}<ShareConsent what="plan" onanswer={() => { answered = true; askConsent = false; }} />{/if}
 
     {#if editing !== undefined}
       <PlanEditor start={editing} routines={data.routines} {busy} onsave={save} oncancel={close} />

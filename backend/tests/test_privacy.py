@@ -94,6 +94,7 @@ def test_export_covers_every_table_with_personal_data(client: TestClient, ctx: A
         "routines": "routines",
         "training_plan": "training_plan",
         "lab_reports": "lab_reports",
+        "nutrition_days": "nutrition",
         "lab_files": "lab_reports",  # size only; the PDF itself has its own download
         "coach_messages": "coach_messages",
         "coach_briefs": "coach_briefs",
@@ -128,6 +129,7 @@ def test_erase_health(client: TestClient, ctx: AppContext, synced: dict[str, str
         "coach_briefs",
         "intraday",
         "lab_reports",
+        "nutrition_days",
         "lab_files",
     ):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608
@@ -174,6 +176,7 @@ def test_erase_all_returns_to_setup(client: TestClient, ctx: AppContext, synced:
         "app_user",
         "audit_log",
         "lab_reports",
+        "nutrition_days",
         "lab_files",
     ):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608

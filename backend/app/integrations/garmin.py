@@ -90,6 +90,9 @@ def normalize_summary(s: Any) -> dict[str, Any]:
             "distance_m": integer(steps.get("distanceInMeters"), 0, 1_000_000),
             "calories_total": integer(cal.get("burnedTotal"), 0, 20_000),
             "calories_active": integer(cal.get("burnedActive"), 0, 20_000),
+            # From the food diary connected to Garmin Connect, e.g. MyFitnessPal; 0: nothing logged.
+            "calories_eaten": integer(cal.get("consumedValue"), 0, 20_000),
+            "calories_goal": integer(cal.get("consumedGoal"), 0, 20_000),
             "floors": integer(dig(move, "floorsAscended", "value"), 0, 2_000),
             "resting_hr": integer(hr.get("restingValue"), 25, 150),
             "min_hr": integer(hr.get("minValue"), 20, 200),

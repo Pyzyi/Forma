@@ -5,10 +5,11 @@
   import type { BodyData, LabData } from "../lib/types";
   import Labs from "../lib/components/body/Labs.svelte";
   import Measures from "../lib/components/body/Measures.svelte";
+  import Nutrition from "../lib/components/body/Nutrition.svelte";
   import Overview from "../lib/components/body/Overview.svelte";
   import Segmented from "../lib/components/Segmented.svelte";
 
-  const TABS = ["overview", "measures", "labs"] as const;
+  const TABS = ["overview", "measures", "nutrition", "labs"] as const;
   type Tab = (typeof TABS)[number];
   const tab = $derived<Tab>(TABS.find((t) => t === router.query.get("tab")) ?? "overview");
   const show = (t: Tab) => router.go(t === "overview" ? "/body" : `/body?tab=${t}`, true);
@@ -41,7 +42,7 @@
 <div class="page">
   <header class="page-head">
     <div>
-      <p class="eyebrow">Maße und Blutwerte</p>
+      <p class="eyebrow">Maße, Ernährung und Blutwerte</p>
       <h1 class="title-xl">Körper</h1>
     </div>
     <Segmented
@@ -50,13 +51,16 @@
       options={[
         { value: "overview", label: "Übersicht" },
         { value: "measures", label: "Maße" },
+        { value: "nutrition", label: "Ernährung" },
         { value: "labs", label: "Blutwerte" },
       ]}
     />
   </header>
 
   {#if error}<div class="card error"><p class="error-text">{error}</p></div>{/if}
-  {#if !body || !labs}
+  {#if tab === "nutrition"}
+    <Nutrition />
+  {:else if !body || !labs}
     {#if !error}<div class="skeleton sk"></div>{/if}
   {:else if tab === "overview"}
     <Overview {body} {labs} bind:range onchange={load} />

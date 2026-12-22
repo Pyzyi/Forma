@@ -162,6 +162,15 @@ MIGRATIONS: list[str] = [
         file_enc    BLOB    NOT NULL
     );
     """,
+    # 6: imported food diary, one encrypted record per day. Garmin's daily summaries
+    # now also yield the calories eaten: fetch the history once more.
+    """
+    CREATE TABLE nutrition_days (
+        day         TEXT    PRIMARY KEY,
+        payload_enc BLOB    NOT NULL
+    );
+    UPDATE sync_state SET cursor = NULL WHERE source = 'garmin';
+    """,
 ]
 
 

@@ -26,7 +26,9 @@ def dashboard(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
 
 @router.get("/trends")
 def trends(ctx: Ctx, _: AuthSession, days: Annotated[int, Query(ge=7, le=365)] = 30) -> dict[str, Any]:
-    return ctx.analytics.trends(days)
+    out = ctx.analytics.trends(days)
+    eaten = ctx.nutrition.days(date.fromisoformat(out["days"][0]), date.fromisoformat(out["days"][-1]))
+    return out | {"calories_eaten": [x["kcal"] if (x := eaten.get(d)) and x["state"] == "ok" else None for d in out["days"]]}
 
 
 @router.get("/training/sessions")
