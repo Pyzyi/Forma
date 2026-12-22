@@ -24,6 +24,7 @@ log = logging.getLogger(__name__)
 _ENCRYPTED = (
     ("profile", "field", "value_enc", "profile"),
     ("daily_metrics", "day", "payload_enc", "daily"),
+    ("intraday", "day", "payload_enc", "intraday"),
     ("activities", "id", "payload_enc", "activity"),
     ("body_measurements", "id", "payload_enc", "body"),
     ("exercise_templates", "id", "payload_enc", "template"),
@@ -231,6 +232,56 @@ class Store:
             .fetchall()
         )
         return {r["day"]: value for r, value in self._open(rows, "daily_metrics", "day", "payload_enc", "daily")}
+
+    # -- course of a day ---------------------------------------------------
+    def upsert_intraday(self, day: str, payload: dict[str, Any], *, complete: bool = False, again: bool = False) -> None:
+        """``again``: something is missing, the day is due at the next full sync."""
+        blob = self.keys.data.encrypt_json(payload, f"intraday:{day}")
+        with self.db.tx() as c:
+            c.execute(
+                "INSERT INTO intraday(day, payload_enc, updated_at, complete) VALUES(?, ?, ?, ?) "
+                "ON CONFLICT(day) DO UPDATE SET payload_enc = excluded.payload_enc, updated_at = excluded.updated_at, "
+                "complete = excluded.complete, attempts = CASE WHEN excluded.complete THEN 0 ELSE attempts END",
+                (day, blob, 0 if again else now(), int(complete)),
+            )
+
+    def count_intraday_failures(self, days: list[str]) -> None:
+        with self.db.tx() as c:
+            c.executemany("UPDATE intraday SET attempts = attempts + 1, updated_at = ? WHERE day = ?", [(now(), d) for d in days])
+
+    def intraday_status(self, start: str) -> dict[str, tuple[bool, int, int]]:
+        """day → (complete, failed attempts, last update) from ``start`` on."""
+        rows = self.db.conn().execute("SELECT day, complete, attempts, updated_at FROM intraday WHERE day >= ?", (start,)).fetchall()
+        return {r["day"]: (bool(r["complete"]), r["attempts"], r["updated_at"]) for r in rows}
+
+    def reopen_intraday(self) -> None:
+        """Ask for every day again (new key: it may give access to more)."""
+        with self.db.tx() as c:
+            c.execute("UPDATE intraday SET complete = 0, attempts = 0, updated_at = 0")
+
+    def get_intraday_range(self, start: str, end: str) -> dict[str, dict[str, Any]]:
+        rows = (
+            self.db.conn().execute("SELECT day, payload_enc FROM intraday WHERE day BETWEEN ? AND ? ORDER BY day", (start, end)).fetchall()
+        )
+        return {r["day"]: value for r, value in self._open(rows, "intraday", "day", "payload_enc", "intraday")}
+
+    def get_intraday(self, day: str) -> dict[str, Any]:
+        return self.get_intraday_range(day, day).get(day, {})
+
+    # -- AI costs ------------------------------------------------------------
+    def add_ai_cost(self, day: str, kind: str, usd: float) -> None:
+        with self.db.tx() as c:
+            c.execute(
+                "INSERT INTO ai_costs(day, kind, requests, usd) VALUES(?, ?, 1, ?) "
+                "ON CONFLICT(day, kind) DO UPDATE SET requests = requests + 1, usd = usd + excluded.usd",
+                (day, kind, usd),
+            )
+
+    def get_ai_costs(self, start: str) -> list[dict[str, Any]]:
+        rows = (
+            self.db.conn().execute("SELECT day, kind, requests, usd FROM ai_costs WHERE day >= ? ORDER BY day, kind", (start,)).fetchall()
+        )
+        return [dict(r) for r in rows]
 
     # -- activities ------------------------------------------------------
     def upsert_activity(self, activity_id: str, source: str, start_ts: int, payload: dict[str, Any]) -> None:
@@ -446,6 +497,14 @@ class Store:
         return [dict(r) for r in rows]
 
     # -- retention / erasure ----------------------------------------------
+    def purge_intraday_before(self, day: str) -> int:
+        """Courses have their own, shorter limit; returns the number of removed days."""
+        with self.db.tx() as c:
+            n = c.execute("DELETE FROM intraday WHERE day < ?", (day,)).rowcount
+        if n:
+            self.db.checkpoint()
+        return n
+
     def purge_before(self, day: str, ts: int) -> int:
         with self.db.tx() as c:
             n = c.execute("DELETE FROM daily_metrics WHERE day < ?", (day,)).rowcount
@@ -453,6 +512,7 @@ class Store:
             n += c.execute("DELETE FROM body_measurements WHERE day < ?", (day,)).rowcount
             n += c.execute("DELETE FROM coach_briefs WHERE day < ?", (day,)).rowcount
             n += c.execute("DELETE FROM coach_messages WHERE created_at < ?", (ts,)).rowcount
+            c.execute("DELETE FROM ai_costs WHERE day < ?", (day,))
         if n:
             self.db.checkpoint()
         return n
@@ -466,6 +526,7 @@ class Store:
                 c.execute("DELETE FROM profile WHERE field IN (?, ?)", (f"sync:{field}", f"manual:{field}"))
             for table in (
                 "daily_metrics",
+                "intraday",
                 "activities",
                 "body_measurements",
                 "exercise_templates",
@@ -479,6 +540,7 @@ class Store:
         with self.db.tx() as c:
             for table in (
                 "daily_metrics",
+                "intraday",
                 "activities",
                 "body_measurements",
                 "exercise_templates",
@@ -490,6 +552,7 @@ class Store:
                 "settings",
                 "sessions",
                 "trusted_devices",
+                "ai_costs",
                 "app_user",
                 "meta",
                 "audit_log",

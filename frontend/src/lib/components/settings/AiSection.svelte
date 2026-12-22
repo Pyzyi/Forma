@@ -5,6 +5,7 @@
   import { n } from "../../format";
   import type { AiModel, Connections, Settings } from "../../types";
   import Icon from "../Icon.svelte";
+  import CostSection from "./CostSection.svelte";
   import InsecureNotice from "../InsecureNotice.svelte";
   import Modal from "../Modal.svelte";
   import SharedData from "../SharedData.svelte";
@@ -148,6 +149,8 @@
     <div><SharedData /></div>
   </div>
 </section>
+
+{#if connected}<CostSection />{/if}
 
 <Modal bind:open={loosenOpen} title="Einwilligung erweitern?">
   <p class="muted small">

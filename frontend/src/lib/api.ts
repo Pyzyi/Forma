@@ -8,6 +8,14 @@ const CSRF_KEY = "forma.csrf";
 let csrfToken: string | null = localStorage.getItem(CSRF_KEY);
 let onUnauthorized: (() => void) | null = null;
 
+// Requests nobody asked for (automatic refresh of an open page) are marked, so
+// they do not keep the session alive: an unattended tab still signs out.
+const IDLE_AFTER_MS = 60_000;
+let lastInput = Date.now();
+for (const event of ["pointerdown", "keydown", "wheel", "touchmove"]) {
+  window.addEventListener(event, () => (lastInput = Date.now()), { passive: true, capture: true });
+}
+
 export function setCsrf(token: string | null): void {
   csrfToken = token;
   if (token) localStorage.setItem(CSRF_KEY, token);
@@ -48,6 +56,7 @@ async function raw(method: string, path: string, body?: unknown): Promise<Respon
   const headers: Record<string, string> = { accept: "application/json" };
   if (body !== undefined) headers["content-type"] = "application/json";
   if (csrfToken) headers["x-csrf-token"] = csrfToken;
+  if (Date.now() - lastInput > IDLE_AFTER_MS) headers["x-background"] = "1";
   let res: Response;
   try {
     res = await fetch(path, {

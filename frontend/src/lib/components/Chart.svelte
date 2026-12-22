@@ -30,6 +30,7 @@
   const uid = $props.id();
   let width = $state(600);
   let hover = $state<number | null>(null);
+  let root: HTMLDivElement | undefined = $state();
 
   const P = { l: 6, r: 44, t: 12, b: 26 };
   const innerW = $derived(Math.max(10, width - P.l - P.r));
@@ -105,7 +106,7 @@
   const xLabelIdx = $derived.by(() => {
     const count = labels.length;
     if (count <= 1) return [0];
-    const target = Math.max(2, Math.min(6, Math.floor(innerW / 90)));
+    const target = Math.max(2, Math.min(6, Math.floor(innerW / 72)));
     const step = Math.max(1, Math.round((count - 1) / (target - 1)));
     const idx: number[] = [];
     for (let i = 0; i < count; i += step) idx.push(i);
@@ -132,7 +133,9 @@
   const tipLeft = $derived(Math.max(60, Math.min(width - 60, tipX)));
 </script>
 
-<div class="chart" bind:clientWidth={width}>
+<svelte:window onpointerdown={(e) => hover !== null && !root?.contains(e.target as Node) && (hover = null)} />
+
+<div class="chart" bind:this={root} bind:clientWidth={width}>
   {#if hasData}
     <svg
       {width}
@@ -140,7 +143,8 @@
       role="img"
       aria-label="Diagramm"
       onpointermove={onMove}
-      onpointerleave={() => (hover = null)}
+      onpointerdown={onMove}
+      onpointerleave={(e) => e.pointerType === "mouse" && (hover = null)}
     >
       <defs>
         <linearGradient id={`g-${uid}`} x1="0" x2="0" y1="0" y2="1">

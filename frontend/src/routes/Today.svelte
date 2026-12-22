@@ -1,16 +1,18 @@
 <script lang="ts">
   import { ApiError, get, post } from "../lib/api";
   import { app } from "../lib/app.svelte";
-  import { avg, hm, longDate, n, zoneColor } from "../lib/format";
+  import { avg, clockTime, hm, longDate, n, zoneColor } from "../lib/format";
   import { link } from "../lib/router.svelte";
   import { HRV_STATUS, LOAD_STATE, ZONE_LABEL, labelOf } from "../lib/labels";
   import type { Brief, Dashboard } from "../lib/types";
+  import CourseChart from "../lib/components/CourseChart.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import Ring from "../lib/components/Ring.svelte";
   import SessionDetail from "../lib/components/SessionDetail.svelte";
   import SessionRow from "../lib/components/SessionRow.svelte";
   import Sparkline from "../lib/components/Sparkline.svelte";
   import Spinner from "../lib/components/Spinner.svelte";
+  import SyncButton from "../lib/components/SyncButton.svelte";
 
   let data = $state<Dashboard | null>(null);
   let error = $state<string | null>(null);
@@ -45,8 +47,8 @@
     }
   }
 
-  const hour = new Date().getHours();
-  const greeting = hour < 11 ? "Guten Morgen" : hour < 18 ? "Guten Tag" : "Guten Abend";
+  const hour = $derived(new Date(app.clock).getHours());
+  const greeting = $derived(hour >= 4 && hour < 11 ? "Guten Morgen" : hour >= 11 && hour < 18 ? "Guten Tag" : "Guten Abend");
 
   const rec = $derived(data?.recovery ?? null);
   const recColor = $derived(zoneColor(rec?.zone));
@@ -77,7 +79,8 @@
 
   function delta(cur: number | null | undefined, base: number | null): { text: string; up: boolean } | null {
     if (cur === null || cur === undefined || base === null) return null;
-    const d = cur - base;
+    const d = Math.round(cur - base);
+    if (d === 0) return null;
     return { text: `${d >= 0 ? "+" : "−"}${n(Math.abs(d))}`, up: d >= 0 };
   }
 </script>
@@ -85,12 +88,14 @@
 <div class="page">
   <header class="page-head">
     <div>
-      <p class="eyebrow">{longDate(new Date())}</p>
+      <p class="eyebrow">{longDate(new Date(app.clock))}</p>
       <h1 class="title-xl">{greeting}</h1>
     </div>
+    <span class="mobile-sync"><SyncButton /></span>
   </header>
 
-  {#if error}
+  {#if error && data}<p class="stale small" role="status">{error} Du siehst den letzten Stand.</p>{/if}
+  {#if error && !data}
     <div class="card"><p class="error-text">{error}</p></div>
   {:else if !data}
     <div class="grid top">
@@ -114,7 +119,7 @@
     </div>
   {:else}
     <div class="grid top">
-      <section class="card hero" aria-label="Erholung">
+      <section class="card hero tappable" aria-label="Erholung">
         <Ring value={rec?.score ?? null} color={recColor} size={176} stroke={15}>
           <div class="ring-text">
             <span class="display num">{rec ? rec.score : "–"}</span>
@@ -123,9 +128,9 @@
         </Ring>
         <div class="hero-side">
           <div>
-            <p class="eyebrow">Erholung</p>
+            <a class="eyebrow more stretch" href="/metric?m=recovery" {@attach link}>Erholung <Icon name="chevronRight" size={13} /></a>
             <p class="hero-copy">
-              {#if !rec}Für die Erholung braucht Forma Schlaf-, HRV- oder Ruhepulsdaten von heute Nacht.
+              {#if !rec}Die Daten der letzten Nacht fehlen noch. Sie erscheinen, sobald deine Uhr mit Garmin Connect abgeglichen hat.
               {:else if rec.zone === "high"}Dein Körper ist gut erholt – ein guter Tag für hohe Intensität.
               {:else if rec.zone === "medium"}Solide Basis. Trainiere wie geplant, aber höre auf dein Körpergefühl.
               {:else}Dein Körper braucht Erholung. Leichte Bewegung oder Ruhetag empfohlen.{/if}
@@ -167,43 +172,58 @@
         {:else}
           <div class="brief-empty">
             <p class="muted small">Aktiviere den KI-Coach, um tägliche Empfehlungen auf Basis deiner Daten zu erhalten.</p>
-            <a class="btn" href="/settings" {@attach link}>KI-Coach einrichten</a>
+            <a class="btn" href="/settings?tab=ai" {@attach link}>KI-Coach einrichten</a>
           </div>
         {/if}
       </section>
     </div>
 
+    <a class="card myday" href="/day" {@attach link}>
+      <div class="card-head">
+        <span class="title">Mein Tag</span>
+        <span class="row small muted num">{data.course.hr_latest ? `${data.course.hr_latest[1]} bpm um ${clockTime(data.course.hr_latest[0])}` : "Verlauf ansehen"}<Icon name="chevronRight" size={15} /></span>
+      </div>
+      {#if data.course.hr.length}
+        <CourseChart points={data.course.hr} bands={data.course.bands} color="var(--c-heart)" label="Herzfrequenz heute" height={112} preview />
+        {#if data.course.bands.length}
+          <div class="legend">{#each data.course.bands as b, i (i)}<span><i style:background={b.kind === "sleep" ? "var(--c-sleep)" : "var(--c-activity)"}></i>{b.title}</span>{/each}</div>
+        {/if}
+      {:else}
+        <p class="small muted">Puls, Body Battery, Schritte und Schlaf auf einer Zeitachse. Der Verlauf von heute erscheint nach der nächsten Synchronisation.</p>
+      {/if}
+    </a>
+
     <div class="grid tiles">
-      <section class="card tile">
-        <div class="tile-head"><span class="tile-ico" style:color="var(--c-sleep)"><Icon name="sleep" size={16} /></span><span class="eyebrow">Schlaf</span>{#if data.sleep?.score}<span class="pill num">Score {data.sleep.score}</span>{/if}</div>
+      <a class="card tile" href="/metric?m=sleep" {@attach link}>
+        <div class="tile-head"><span class="tile-ico" style:color="var(--c-sleep)"><Icon name="sleep" size={16} /></span><span class="eyebrow">Schlaf</span>{#if data.sleep?.score}<span class="pill num">Score {data.sleep.score}</span>{/if}<span class="go"><Icon name="chevronRight" size={14} /></span></div>
         <p class="metric num">{#if sleepH}{sleepH.h}<small>h</small> {sleepH.m}<small>min</small>{:else}–{/if}</p>
         {#if stages.length}
           <div class="stages" aria-label="Schlafphasen">{#each stages as s (s.k)}<span style:width={`${s.pct}%`} style:background={s.c} title={`${s.k} ${Math.round(s.pct)} %`}></span>{/each}</div>
           <div class="legend">{#each stages.slice(0, 3) as s (s.k)}<span><i style:background={s.c}></i>{s.k} {Math.round(s.pct)}%</span>{/each}</div>
         {/if}
         <p class="tiny faint">{sleepPct !== null ? `${Math.round(sleepPct)} % von ${n(data.sleep_goal_h, 1)} h Ziel` : "Kein Schlaf erfasst"}</p>
-      </section>
+      </a>
 
-      <section class="card tile">
-        <div class="tile-head"><span class="tile-ico" style:color="var(--c-hrv)"><Icon name="hrv" size={16} /></span><span class="eyebrow">HRV</span>{#if data.hrv?.status}<span class="pill">{labelOf(HRV_STATUS, data.hrv.status)}</span>{/if}</div>
-        <p class="metric num">{data.hrv?.last_night ?? "–"}<small>ms</small>
+      <a class="card tile" href="/metric?m=hrv" {@attach link}>
+        <div class="tile-head"><span class="tile-ico" style:color="var(--c-hrv)"><Icon name="hrv" size={16} /></span><span class="eyebrow">HRV</span>{#if data.hrv?.status}<span class="pill">{labelOf(HRV_STATUS, data.hrv.status)}</span>{/if}<span class="go"><Icon name="chevronRight" size={14} /></span></div>
+        <p class="metric num">{data.hrv?.last_night ?? "–"}{#if data.hrv?.last_night}<small>ms</small>{/if}
           {#if delta(data.hrv?.last_night, hrvAvg)}{const d = $derived(delta(data.hrv?.last_night, hrvAvg))}<span class={["delta", { pos: d?.up }]}>{d?.text}</span>{/if}
         </p>
         <Sparkline values={data.series.hrv} color="var(--c-hrv)" band={data.hrv?.baseline_low && data.hrv?.baseline_high ? [data.hrv.baseline_low, data.hrv.baseline_high] : null} />
-        <p class="tiny faint">14 Tage · Baseline {data.hrv?.baseline_low ?? "–"}–{data.hrv?.baseline_high ?? "–"} ms</p>
-      </section>
+        <p class="tiny faint">14 Tage{data.hrv?.baseline_low && data.hrv.baseline_high ? ` · Baseline ${data.hrv.baseline_low}–${data.hrv.baseline_high} ms` : ""}</p>
+      </a>
 
-      <section class="card tile">
-        <div class="tile-head"><span class="tile-ico" style:color="var(--c-heart)"><Icon name="heart" size={16} /></span><span class="eyebrow">Ruhepuls</span></div>
-        <p class="metric num">{data.resting_hr ?? "–"}<small>bpm</small>
+      <a class="card tile" href="/metric?m=heart" {@attach link}>
+        <div class="tile-head"><span class="tile-ico" style:color="var(--c-heart)"><Icon name="heart" size={16} /></span><span class="eyebrow">Ruhepuls</span><span class="go"><Icon name="chevronRight" size={14} /></span></div>
+        <p class="metric num">{data.resting_hr ?? "–"}{#if data.resting_hr}<small>bpm</small>{/if}
           {#if delta(data.resting_hr, rhrAvg)}{const d = $derived(delta(data.resting_hr, rhrAvg))}<span class={["delta", { pos: !d?.up }]}>{d?.text}</span>{/if}
         </p>
         <Sparkline values={data.series.resting_hr} color="var(--c-heart)" />
-        <p class="tiny faint">14 Tage · Ø {n(rhrAvg)} bpm</p>
-      </section>
+        <p class="tiny faint">14 Tage{rhrAvg ? ` · Ø ${n(rhrAvg)} bpm` : ""}</p>
+      </a>
 
-      <section class="card tile">
-        <div class="tile-head"><span class="tile-ico" style:color="var(--c-battery)"><Icon name="battery" size={16} /></span><span class="eyebrow">Body Battery</span></div>
+      <a class="card tile" href="/metric?m=battery" {@attach link}>
+        <div class="tile-head"><span class="tile-ico" style:color="var(--c-battery)"><Icon name="battery" size={16} /></span><span class="eyebrow">Body Battery</span><span class="go"><Icon name="chevronRight" size={14} /></span></div>
         <p class="metric num">{data.body_battery.latest ?? "–"}<small>/ 100</small></p>
         <div class="bb">
           <span class="bb-range" style:left={`${data.body_battery.low ?? 0}%`} style:width={`${Math.max(0, (data.body_battery.high ?? 0) - (data.body_battery.low ?? 0))}%`}></span>
@@ -211,7 +231,7 @@
         </div>
         <p class="tiny faint">Hoch {data.body_battery.high ?? "–"} · Tief {data.body_battery.low ?? "–"} {#if data.body_battery.charged != null || data.body_battery.drained != null}
             · +{data.body_battery.charged ?? "–"} / −{data.body_battery.drained ?? "–"}{/if}</p>
-      </section>
+      </a>
     </div>
 
     <div class="grid trio">
@@ -229,8 +249,8 @@
         <p class="tiny faint">{loadInfo.hint}</p>
       </section>
 
-      <section class="card">
-        <div class="card-head"><span class="row"><span class="tile-ico" style:color="var(--c-activity)"><Icon name="steps" size={16} /></span><span class="title">Aktivität</span></span></div>
+      <section class="card tappable">
+        <div class="card-head"><span class="row"><span class="tile-ico" style:color="var(--c-activity)"><Icon name="steps" size={16} /></span><span class="title">Aktivität</span></span><a class="go stretch" href="/metric?m=steps" {@attach link} aria-label="Schritte im Detail"><Icon name="chevronRight" size={16} /></a></div>
         <div class="activity">
           <Ring value={stepPct} size={92} stroke={9} color="var(--c-activity)">
             <span class="small num">{stepPct !== null ? `${Math.round(stepPct)}%` : "–"}</span>
@@ -243,8 +263,8 @@
         </div>
       </section>
 
-      <section class="card">
-        <div class="card-head"><span class="row"><span class="tile-ico" style:color="var(--c-stress)"><Icon name="stress" size={16} /></span><span class="title">Vitalwerte</span></span></div>
+      <section class="card tappable">
+        <div class="card-head"><span class="row"><span class="tile-ico" style:color="var(--c-stress)"><Icon name="stress" size={16} /></span><span class="title">Vitalwerte</span></span><a class="go stretch" href="/metric?m=battery" {@attach link} aria-label="Stress im Detail"><Icon name="chevronRight" size={16} /></a></div>
         <div class="vitals">
           <div><span class="eyebrow">Stress Ø</span><span class="metric num">{data.stress_avg ?? "–"}</span></div>
           <div><span class="eyebrow">SpO₂ Ø</span><span class="metric num">{data.spo2_avg ?? "–"}<small>%</small></span></div>
@@ -271,6 +291,10 @@
 <SessionDetail bind:id={selected} />
 
 <style>
+  .stale {
+    margin: 0 0 var(--s-4);
+    color: var(--c-fair);
+  }
   .top {
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
     margin-bottom: var(--s-4);
@@ -409,6 +433,48 @@
   }
   .tile-ico {
     display: inline-grid;
+  }
+  .mobile-sync {
+    display: none;
+  }
+  .myday {
+    display: block;
+    margin-bottom: var(--s-4);
+  }
+  .myday .card-head {
+    margin-bottom: 6px;
+  }
+  .myday .row {
+    gap: 6px;
+  }
+  .myday .legend {
+    flex-wrap: wrap;
+    margin-top: 8px;
+  }
+  .more {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+  }
+  .go {
+    display: inline-grid;
+    color: var(--text-3);
+  }
+  .tile-head .go {
+    margin-left: auto;
+  }
+  .tile-head .pill + .go {
+    margin-left: 0;
+  }
+  a.tile,
+  a.myday {
+    transition: background 0.15s var(--ease);
+  }
+  @media (hover: hover) {
+    a.tile:hover,
+    a.myday:hover {
+      background: var(--card-hover);
+    }
   }
   .metric {
     font-size: 30px;
@@ -612,7 +678,26 @@
       grid-template-columns: 1fr;
     }
   }
+  @media (max-width: 860px) {
+    .mobile-sync {
+      display: block;
+    }
+  }
   @media (max-width: 640px) {
+    .tile {
+      padding: 14px;
+      gap: 8px;
+    }
+    .tile .metric {
+      font-size: 25px;
+    }
+    .tile .legend,
+    .tile .pill {
+      display: none;
+    }
+    .tile .go {
+      margin-left: auto !important;
+    }
     .hero {
       flex-direction: column;
       align-items: stretch;
@@ -622,7 +707,9 @@
     .hero :global(.ring) {
       align-self: center;
     }
-    .tiles,
+    .tiles {
+      gap: var(--s-3);
+    }
     .trio {
       grid-template-columns: 1fr;
     }

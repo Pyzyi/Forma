@@ -40,6 +40,14 @@ def _ready(ctx: Ctx) -> tuple[str, str, dict[str, Any]]:
     return key, model, settings
 
 
+def _record_cost(ctx: Ctx, kind: str, usd: float | None, data_generation: int) -> None:
+    if usd is None:
+        return  # aborted before OpenRouter reported it; the account total still has it
+    with ctx.guard.current((guard.DATA,), (data_generation,)) as ok:
+        if ok:
+            ctx.store.add_ai_cost(date.today().isoformat(), kind, usd)
+
+
 @router.get("/status")
 def coach_status(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
     s = ctx.store.get_settings()
@@ -86,9 +94,12 @@ def chat(body: ChatBody, ctx: Ctx, _: AuthSession) -> StreamingResponse:
         parts: list[str] = []
         try:
             with ctx.integrations.openrouter(key) as client:
-                for delta in client.stream(model, prompt, privacy):
-                    parts.append(delta)
-                    yield (json.dumps({"delta": delta}) + "\n").encode()
+                try:
+                    for delta in client.stream(model, prompt, privacy):
+                        parts.append(delta)
+                        yield (json.dumps({"delta": delta}) + "\n").encode()
+                finally:
+                    _record_cost(ctx, "chat", client.last_cost, token[0])
             yield b'{"done": true}\n'
         except IntegrationError as exc:
             yield (json.dumps({"error": str(exc)}) + "\n").encode()
@@ -118,7 +129,10 @@ async def create_brief(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
 
     def run() -> dict[str, Any]:
         with ctx.integrations.openrouter(key) as client:
-            raw = client.complete(model, ctx.coach.brief_messages(), privacy)
+            try:
+                raw = client.complete(model, ctx.coach.brief_messages(), privacy)
+            finally:
+                _record_cost(ctx, "brief", client.last_cost, token[0])
         return ctx.coach.parse_brief(raw)
 
     try:

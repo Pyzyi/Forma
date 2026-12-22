@@ -20,20 +20,33 @@ from ..core.guard import Token, WriteGuard
 from ..db.store import Store, now
 from ..integrations import Integrations
 from ..integrations.base import IntegrationError
-from ..integrations.garmin import CHUNK_DAYS, DAILY_LABELS, STRENGTH_TYPES, GarminSession
+from ..integrations.garmin import CHUNK_DAYS, DAILY_LABELS, HEART_COURSE, STRENGTH_TYPES, GarminSession
 from .profile import ProfileService
 
 log = logging.getLogger(__name__)
 
-RECENT_REFRESH_DAYS = 2  # days are re-fetched because sleep/HRV finalise late
+RECENT_REFRESH_DAYS = 6  # fetched again each time: a watch may hand over its data days later (same number of calls)
 LINK_START_TOLERANCE_S = 20 * 60
 DEFAULT_RETENTION_DAYS = 730
-GARMIN_STATE = ("garmin", "garmin_retry", "garmin_span")  # reset together on (dis)connect
+INTRADAY_KEEP_DAYS = 365  # courses of a day (heart rate …) are kept this long
+INTRADAY_BATCH = 15  # days fetched per full sync; the history fills up over time
+INTRADAY_ATTEMPTS = 3  # then a day that keeps failing is tried once a day, after all others
+INTRADAY_RECHECK_S = 6 * 3600  # days that ended early (watch not synced) are looked at again for a week
+NOTICE = "notice:"  # prefix of a stored hint that is no error
+LIVE_ACTIVITY_INTERVAL_S = 15 * 60  # quick syncs look for new workouts less often
+MAX_STEP_POINTS = 300  # one every five minutes for a whole day
+BACKOFF_START_S = 15 * 60
+BACKOFF_MAX_S = 6 * 3600
+PAUSE_WAIT_S = 8.0
+FULL_RETRY_S = 15 * 60
+# Reset together on (dis)connect.
+GARMIN_STATE = ("garmin", "garmin_retry", "garmin_span", "garmin_live", "live_workouts", "full")
 
 
 @dataclass
 class SyncStatus:
     running: bool = False
+    kind: str = "full"  # "live": the quick refresh of today
     phase: str = "idle"
     progress: float = 0.0
     message: str = ""
@@ -81,6 +94,26 @@ class _Cutoff(NamedTuple):
     days: int | None
 
 
+def _note_steps(course: dict[str, Any], day: str, totals: dict[str, Any]) -> list[list[int]]:
+    """Garmin only tells the current step total; noting it at every sync yields
+    the steps over the day. The note is dated when the watch last delivered
+    data, not when we asked."""
+    notes: list[list[int]] = course.get("steps", [])
+    steps = totals["steps"]
+    hr = course.get("hr")
+    if totals.get("measured_until"):
+        at = datetime.fromtimestamp(totals["measured_until"])
+    elif hr:
+        at = datetime.combine(date.fromisoformat(day), datetime.min.time()) + timedelta(minutes=hr[-1][0])
+    else:
+        at = datetime.now()
+    minute = at.hour * 60 + at.minute
+    # Nothing new, a glitch (totals never fall) or already the next day.
+    if at.date().isoformat() != day or (notes and (minute <= notes[-1][0] or steps < notes[-1][1])):
+        return notes
+    return [*notes, [minute, steps]][-MAX_STEP_POINTS:]
+
+
 class _SourceChangedError(Exception):
     """The source was disconnected or reconnected while this sync was running."""
 
@@ -96,21 +129,31 @@ class SyncEngine:
         self._lock = threading.Lock()
         self._tokens: dict[str, Token] = {}
         self._notices: dict[str, str] = {}
+        self._history_postponed = False
+        self._backoff_s = 0
+        self._backoff_until = 0.0  # monotonic; no automatic sync before
 
     # -- public ------------------------------------------------------------
-    def run(self) -> bool:
-        """Run a full sync cycle. Returns False if one is already running."""
+    def run(self, *, automatic: bool = False) -> bool:
+        """Run a full sync cycle. Returns False if one is already running.
+
+        Automatic runs leave out Garmin while it asked to slow down.
+        """
         if not self._lock.acquire(blocking=False):
             return False
         try:
             self.status = SyncStatus(running=True, phase="start")
-            if self.store.has_secret("garmin_api_key"):
+            self.store.update_sync_state("full", last_attempt=now())
+            skip_garmin = automatic and self._backing_off()
+            if self.store.has_secret("garmin_api_key") and not skip_garmin:
                 self._guard("garmin", self._sync_garmin)
             if self.store.has_secret("hevy_api_key"):
                 self._guard("hevy", self._sync_hevy)
             self.status.phase = "link"
             self._apply_retention()  # first, so no link points at a purged activity
             self._relink()
+            if not skip_garmin:
+                self.store.update_sync_state("full", last_success=now())
             self.status.phase = "done"
             self.status.progress = 1.0
             return True
@@ -119,13 +162,78 @@ class SyncEngine:
             self.status.finished_at = now()
             self._lock.release()
 
+    def full_due(self, interval_s: float) -> bool:
+        """After the interval; sooner if the last run was cut off (restart, update)."""
+        if self._backing_off():
+            return False
+        state = self.store.get_sync_state("full")
+        cut_off = (state["last_attempt"] or 0) > (state["last_success"] or 0)
+        return self._age("full") >= (min(interval_s, FULL_RETRY_S) if cut_off else interval_s)
+
+    def run_live(self, min_age_s: float = 0) -> bool:
+        """Refresh today only: a handful of calls, so it can run every few minutes.
+
+        Automatic callers pass ``min_age_s``: nothing happens if the last
+        attempt is more recent, and Garmin is left out while it asked to slow
+        down or rejects the key. Returns whether a sync ran.
+        """
+        if not self._lock.acquire(blocking=False):
+            return False
+        try:
+            if not self.live_due(min_age_s):
+                return False
+            garmin = self.store.has_secret("garmin_api_key") and not (min_age_s and (self._backing_off() or self._rejected()))
+            with_workouts = self._age("live_workouts") >= LIVE_ACTIVITY_INTERVAL_S
+            hevy = with_workouts and self.store.has_secret("hevy_api_key")
+            if not (garmin or hevy):
+                return False
+            self.status = SyncStatus(running=True, kind="live", phase="live")
+            if garmin:
+                self._guard("garmin", lambda: self._live_garmin(with_workouts), state="garmin_live")
+            if hevy:
+                self._guard("hevy", self._sync_hevy)
+            if with_workouts:
+                self.store.update_sync_state("live_workouts", last_attempt=now())
+                self._relink()
+            self.status.phase = "done"
+            self.status.progress = 1.0
+            self.status.finished_at = now()
+            return True
+        finally:
+            self.status.running = False
+            self._lock.release()
+
+    def live_due(self, min_age_s: float) -> bool:
+        return not min_age_s or min(self._age(s) for s in ("garmin_live", "full")) >= min_age_s
+
+    def _age(self, state: str) -> float:
+        """Seconds since the last attempt; a time in the future (clock set back) does not count."""
+        age = now() - (self.store.get_sync_state(state)["last_attempt"] or 0)
+        return age if age >= 0 else float("inf")
+
+    def _backing_off(self) -> bool:
+        return time.monotonic() < self._backoff_until
+
+    def clear_backoff(self) -> None:
+        """A new key starts with a clean slate."""
+        self._backoff_s, self._backoff_until = 0, 0.0
+
+    def _back_off(self) -> None:
+        self._backoff_s = min(BACKOFF_MAX_S, self._backoff_s * 2 or BACKOFF_START_S)
+        self._backoff_until = time.monotonic() + self._backoff_s
+
+    def _rejected(self) -> bool:
+        errors = [self.store.get_sync_state(s)["last_error"] or "" for s in ("garmin", "garmin_live")]
+        return any(e.startswith("auth:") for e in errors)
+
     @contextmanager
     def paused(self) -> Iterator[bool]:
         """Hold the sync lock for the duration of the block (e.g. an erase).
 
-        Yields False – and does nothing – if a sync is running right now.
+        Waits briefly – a quick sync is over in seconds – and yields False,
+        doing nothing, if a long sync is running.
         """
-        if not self._lock.acquire(blocking=False):
+        if not self._lock.acquire(timeout=PAUSE_WAIT_S):
             yield False
             return
         try:
@@ -147,10 +255,13 @@ class SyncEngine:
                 raise _SourceChangedError
             yield
 
-    def _guard(self, source: str, fn: Any) -> None:
+    def _guard(self, source: str, fn: Any, state: str | None = None) -> None:
+        """Run ``fn`` for ``source``; the outcome is recorded under ``state`` (default: the source)."""
+        state = state or source
         self._tokens[source] = self.guard.token(source)
         self._notices.pop(source, None)
-        self.store.update_sync_state(source, last_attempt=now())
+        self._history_postponed = False
+        self.store.update_sync_state(state, last_attempt=now())
         error: str | None = None
         try:
             fn()
@@ -160,7 +271,9 @@ class SyncEngine:
         except IntegrationError as exc:
             error = ("auth:" if exc.auth else "") + str(exc)
             self.status.errors[source] = str(exc)
-            log.warning("%s sync failed: %s", source, exc)
+            log.warning("%s sync failed: %s", state, exc)
+            if exc.rate_limited and source == "garmin":
+                self._back_off()
         except Exception:  # never let one source kill the scheduler
             log.exception("%s sync crashed", source)
             error = "Interner Fehler bei der Synchronisation."
@@ -169,11 +282,28 @@ class SyncEngine:
             with self._writing(source):
                 if error is None:
                     # A notice (e.g. a data set Garmin refuses) is shown, but the sync counts as successful.
-                    self.store.update_sync_state(source, last_success=now(), last_error=self._notices.get(source))
+                    self.store.update_sync_state(state, last_success=now(), last_error=self._notices.get(source))
+                    if source == "garmin":
+                        self._clear_outdated_errors(state)
+                    if source == "garmin" and self._history_postponed:
+                        self._back_off()
+                    elif source == "garmin":
+                        self.clear_backoff()
                 else:
-                    self.store.update_sync_state(source, last_error=error)
+                    self.store.update_sync_state(state, last_error=error)
         except _SourceChangedError:
             pass
+
+    def _clear_outdated_errors(self, succeeded: str) -> None:
+        """Full and quick sync keep separate records. A full success outdates any
+        error of the quick one; a quick success only proves that key and
+        connection work again."""
+        if succeeded == "garmin":
+            self.store.update_sync_state("garmin_live", last_error=None)
+            return
+        error = self.store.get_sync_state("garmin")["last_error"] or ""
+        if error.startswith("auth:") or "erreichbar" in error or "begrenzt" in error:
+            self.store.update_sync_state("garmin", last_error=None)
 
     def _sync_garmin(self) -> None:
         self.status.phase = "garmin"
@@ -279,12 +409,6 @@ class SyncEngine:
         failed_before = session.failed_calls
         activities = session.activities(span_start, today.isoformat())
         weighins = session.weighins(span_start, today.isoformat())
-        if session.denied:
-            self._notices["garmin"] = (
-                "Garmin stellt für diesen Schlüssel nicht bereit: "
-                + ", ".join(sorted(session.denied))
-                + ". Nach einer Änderung bei Garmin den Schlüssel neu verbinden, dann wird der Verlauf nachgeladen."
-            )
         with self._writing("garmin"):
             keep = self._retention_cutoff()  # expired records are not stored in the first place
             for aid, start_ts, payload in activities:
@@ -294,8 +418,116 @@ class SyncEngine:
                 if day >= keep.day:
                     self.store.upsert_body(mid, day, "garmin", payload)
             self.store.update_sync_state("garmin_span", cursor=span_start if session.failed_calls > failed_before else None)
+        self._sync_courses(session, today)
+        if session.denied:
+            self._notices["garmin"] = (
+                f"{NOTICE}Garmin stellt für diesen Schlüssel nicht bereit: {', '.join(sorted(session.denied))}. "
+                "Nach einer Änderung bei Garmin den Schlüssel neu verbinden, dann wird der Verlauf nachgeladen."
+            )
         if refused:
             raise IntegrationError("Garmin verweigert derzeit den Zugriff auf alle Tageswerte. Forma versucht es erneut.")
+
+    # -- course of a day -----------------------------------------------------
+    def _live_garmin(self, with_workouts: bool) -> None:
+        """Three calls; sleep, HRV and new workouts are looked for less often."""
+        self.status.message = "Garmin: heute"
+        key = self.store.get_secret("garmin_api_key")
+        if not key:
+            return
+        session = self.integrations.garmin.session(key)
+        try:
+            today = date.today()
+            iso = today.isoformat()
+            stored = self.store.get_daily_range(iso, iso).get(iso, {})
+            night_missing = not (stored.get("sleep") and stored.get("hrv"))
+            payload = session.days(iso, iso)[0].get(iso, {}) if night_missing and with_workouts else session.summary(iso)
+            if payload:
+                with self._writing("garmin"):
+                    # Read again under the lock; a partial answer must not wipe earlier values.
+                    self.store.upsert_daily(iso, {**(self.store.get_daily_range(iso, iso).get(iso) or {}), **payload})
+            course = (session.battery(iso, iso) or {}).get(iso, {})
+            course |= session.course(iso, with_hrv=with_workouts and not self.store.get_intraday(iso).get("hrv"))[0]
+            with self._writing("garmin"):
+                self._store_course(iso, course, totals=payload)
+            if with_workouts:
+                activities = session.activities((today - timedelta(days=1)).isoformat(), iso)
+                with self._writing("garmin"):
+                    for aid, start_ts, activity in activities:
+                        self.store.upsert_activity(aid, "garmin", start_ts, activity)
+            if not payload and not course and (session.failed_calls or session.denied):
+                raise IntegrationError("Garmin Connect liefert gerade keine Daten. Forma versucht es erneut.")
+        finally:
+            session.close()
+
+    def _store_course(self, day: str, course: dict[str, Any], *, totals: dict[str, Any] | None = None, **flags: bool) -> None:
+        """Merge new points into the stored course of ``day``."""
+        stored = self.store.get_intraday(day)
+        merged = {**stored, **course}
+        if totals and totals.get("steps") is not None:
+            merged["steps"] = _note_steps(merged, day, totals)
+        if merged != stored or flags:
+            self.store.upsert_intraday(day, merged, **flags)
+
+    def _sync_courses(self, session: GarminSession, today: date) -> None:
+        """Today, then every day that is still open, newest first, a batch per run."""
+        self.status.message = "Garmin: Tagesverläufe"
+        self.status.progress = max(self.status.progress, 0.85)
+        limit = min(INTRADAY_KEEP_DAYS, self._retention_cutoff().days or INTRADAY_KEEP_DAYS)
+        status = self.store.intraday_status((today - timedelta(days=limit - 1)).isoformat())
+        due: list[date] = []
+        stubborn: list[date] = []
+        for n in range(1, limit):
+            day = today - timedelta(days=n)
+            complete, attempts, updated = status.get(day.isoformat(), (False, 0, 0))
+            age = now() - updated
+            if complete:
+                continue
+            if attempts >= INTRADAY_ATTEMPTS:
+                if not 0 <= age < 86400:
+                    stubborn.append(day)
+            elif n == 1 or attempts or not 0 <= age < INTRADAY_RECHECK_S:
+                due.append(day)
+        todo = [today, *sorted([*due, *stubborn][:INTRADAY_BATCH], reverse=True)]
+        failed: list[str] = []
+        try:
+            delivered = [self._fetch_courses(session, chunk, today, failed) for chunk in self._chunks(todo)]
+        except IntegrationError as exc:
+            if exc.auth:
+                raise
+            # Everything fetched so far is stored; only older days have to wait.
+            log.info("course history postponed: %s", exc)
+            self._history_postponed = True
+            return
+        if any(delivered):  # otherwise it is an outage, not a problem of these days
+            self.store.count_intraday_failures(failed)
+            session.denied.discard(HEART_COURSE)  # refused for single days only, nothing to report
+
+    def _fetch_courses(self, session: GarminSession, days: list[date], today: date, failed: list[str]) -> bool:
+        """``days``: consecutive, newest first. Each is stored as soon as it is
+        there; ``failed`` collects those with gaps. Returns whether Garmin
+        delivered any heart rate."""
+        battery = session.battery(days[-1].isoformat(), days[0].isoformat())
+        delivered, misses = False, 0
+        for day in days:
+            iso = day.isoformat()
+            course, ok = session.course(iso)
+            last = course["hr"][-1][0] if course.get("hr") else 0
+            delivered = delivered or last > 0
+            course |= (battery or {}).get(iso, {})
+            ok = ok and battery is not None
+            # The watch may still hand over the rest of a recent day.
+            final = last >= 1430 or (today - day).days > RECENT_REFRESH_DAYS
+            with self._writing("garmin"):
+                if ok or course:
+                    self._store_course(iso, course, complete=ok and final and day < today, again=not ok)
+                elif day < today and not self.store.get_intraday(iso):
+                    self.store.upsert_intraday(iso, {}, again=True)  # so that attempts can be counted
+            if not ok and day < today:
+                failed.append(iso)
+            misses = 0 if ok else misses + 1
+            if misses >= 3 and not delivered and HEART_COURSE in session.denied:
+                break  # refused altogether: no point in asking for the rest
+        return delivered
 
     def _sync_hevy(self) -> None:
         self.status.phase = "hevy"
@@ -371,6 +603,8 @@ class SyncEngine:
 
     def _apply_retention(self) -> None:
         keep = self._retention_cutoff()
+        limit = min(INTRADAY_KEEP_DAYS, keep.days or INTRADAY_KEEP_DAYS)
+        self.store.purge_intraday_before((date.today() - timedelta(days=limit)).isoformat())
         if keep.days is None:
             return
         removed = self.store.purge_before(keep.day, keep.ts)

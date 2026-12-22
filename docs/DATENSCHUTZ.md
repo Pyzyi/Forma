@@ -11,9 +11,10 @@ Dieses Dokument ist keine Rechtsberatung.
 | Kontodaten | Passwort-Hash, Sitzungen und bekannte Geräte (gehasht), Audit-Log | Nutzer, System | nein |
 | Zugangsdaten | Garmin-API-Schlüssel, Hevy-API-Key, OpenRouter-API-Key | Nutzer | nein |
 | Profil | Geburtsdatum, Geschlecht, Größe, Gewicht, Ziele, Erfahrung, Einschränkungen | Nutzer, Garmin, Hevy | teilweise (Gesundheit) |
-| Gesundheitswerte | Schlaf, HRV, Ruhepuls, Body Battery, Stress, SpO₂, Atmung, VO2max | Garmin | **ja** |
+| Gesundheitswerte | Schlaf, HRV, Ruhepuls, Body Battery, Stress, SpO₂, Atmung, VO2max; Tagesverläufe von Puls, HRV, Body Battery und Schritten | Garmin | **ja** |
 | Training | Aktivitäten, Herzfrequenz, Sätze, Gewichte, Wiederholungen | Garmin, Hevy | **ja** |
 | Coach | Chatverlauf, Tagesbriefings | Nutzer, Mistral | **ja** |
+| KI-Kosten | Anzahl und Kosten der Anfragen pro Tag (bleiben bei „Gesundheitsdaten löschen“ erhalten) | OpenRouter | nein |
 
 Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telemetrie, kein Tracking und keine Cookies außer zwei technisch nötigen: dem Sitzungs-Cookie und einem Geräte-Cookie (Zufallswert, höchstens 400 Tage), das bekannte Geräte von der globalen Login-Sperre ausnimmt.
 
@@ -23,9 +24,9 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 |---|---|
 | Rechtmäßigkeit und Transparenz | Onboarding erklärt jede Verbindung; „Geteilte Daten“ zeigt den Datenblock für die KI, auch schon vor der Einwilligung. |
 | Zweckbindung | Daten dienen nur der Anzeige und Auswertung für die nutzende Person; keine Weitergabe außer an den gewählten KI-Dienst. |
-| Datenminimierung | Kein GPS, keine Rohdaten-Streams. An den Coach geht ein begrenzter Auszug: Alter (nicht das Geburtsdatum), Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, Erholung), bis zu 12 Einheiten mit Übungsnamen, Gewichten, Wiederholungen, RPE, Distanz und Herzfrequenz, die Trainingsbelastung der letzten 4 Wochen, die sechs besten Kraftwerte der letzten 8 Wochen und die letzten 20 Chatnachrichten. Übungsnamen können selbst vergebene Freitexte aus Hevy sein. Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
+| Datenminimierung | Kein GPS, keine Rohdaten-Streams. An den Coach geht ein begrenzter Auszug: Alter (nicht das Geburtsdatum), Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, Erholung), bis zu 12 Einheiten mit Übungsnamen, Gewichten, Wiederholungen, RPE, Distanz und Herzfrequenz, die Trainingsbelastung der letzten 4 Wochen, die sechs besten Kraftwerte der letzten 8 Wochen und die letzten 20 Chatnachrichten. Übungsnamen können selbst vergebene Freitexte aus Hevy sein. Tagesverläufe gehen nie an die KI. Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
 | Richtigkeit | Manuelle Korrekturen haben Vorrang vor synchronisierten Werten und lassen sich zurücksetzen. |
-| Speicherbegrenzung | Aufbewahrungsfrist einstellbar (1, 2 oder 5 Jahre, oder unbegrenzt; Standard 2 Jahre). Ältere Daten werden automatisch gelöscht. |
+| Speicherbegrenzung | Aufbewahrungsfrist einstellbar (1, 2 oder 5 Jahre, oder unbegrenzt; Standard 2 Jahre). Ältere Daten werden automatisch gelöscht. Tagesverläufe bleiben höchstens 365 Tage, auch wenn die Frist länger ist. |
 | Integrität und Vertraulichkeit | AES-256-GCM für Inhalte, Argon2id, gehärteter Container; siehe [SECURITY.md](../SECURITY.md). |
 | Privacy by Default | Coach ist aus, bis Schlüssel *und* Einwilligung vorliegen; ZDR und „nur Mistral“ sind voreingestellt. |
 

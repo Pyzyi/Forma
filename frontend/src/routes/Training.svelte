@@ -24,11 +24,13 @@
   // response for an old range cannot overwrite the current one.
   let seq = 0;
 
+  let loaded = 0;
   $effect(() => {
     void app.dataVersion;
     const days = range;
     const id = ++seq;
-    sessions = null;
+    if (range !== loaded) sessions = null; // a background refresh keeps the list
+    loaded = range;
     error = null;
     get<{ sessions: Session[] }>(`/api/training/sessions?days=${days}`)
       .then((r) => {

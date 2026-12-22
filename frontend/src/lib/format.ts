@@ -36,8 +36,13 @@ const shortFmt = new Intl.DateTimeFormat("de-DE", { day: "numeric", month: "shor
 const weekdayFmt = new Intl.DateTimeFormat("de-DE", { weekday: "short", day: "numeric", month: "short" });
 const timeFmt = new Intl.DateTimeFormat("de-DE", { hour: "2-digit", minute: "2-digit" });
 
-export const longDate = (d: Date) => dayFmt.format(d);
-export const shortDate = (iso: string) => shortFmt.format(new Date(iso + "T12:00:00"));
+const otherYear = (d: Date) => (d.getFullYear() === new Date().getFullYear() ? "" : String(d.getFullYear()));
+/** The year is added when it is not the current one. */
+export const longDate = (d: Date) => `${dayFmt.format(d)} ${otherYear(d)}`.trim();
+export function shortDate(iso: string): string {
+  const d = new Date(iso + "T12:00:00");
+  return `${shortFmt.format(d)} ${otherYear(d)}`.trim();
+}
 export const tsDate = (ts: number) => weekdayFmt.format(new Date(ts * 1000));
 export const tsTime = (ts: number) => timeFmt.format(new Date(ts * 1000));
 
@@ -78,3 +83,40 @@ export function zoneOf(score: number | null | undefined): "high" | "medium" | "l
 export function calendarDate(ts: number): string {
   return new Date(ts * 1000).toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
 }
+
+const pad = (v: number) => String(v).padStart(2, "0");
+
+/** Minutes since midnight → "06:05"; negative values are the evening before. */
+export function clockTime(minute: number): string {
+  if (minute === 1440) return "24:00";
+  const m = ((Math.round(minute) % 1440) + 1440) % 1440;
+  return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+}
+
+/** Local calendar day as YYYY-MM-DD. */
+export const isoDay = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+export function addDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T12:00:00`); // noon: unaffected by daylight saving
+  d.setDate(d.getDate() + days);
+  return isoDay(d);
+}
+
+export function dayTitle(iso: string, today: string): string {
+  if (iso === today) return "Heute";
+  if (iso === addDays(today, -1)) return "Gestern";
+  const d = new Date(`${iso}T12:00:00`);
+  return `${weekdayFmt.format(d)} ${otherYear(d)}`.trim();
+}
+
+/** The ?day= parameter if it is a real past day, otherwise today. */
+export function dayParam(query: URLSearchParams, today: string): string {
+  const v = query.get("day") ?? "";
+  const valid = /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v)) && addDays(v, 0) === v;
+  return valid && v < today ? v : today;
+}
+
+const usd2 = new Intl.NumberFormat("de-DE", { style: "currency", currency: "USD" });
+const usd4 = new Intl.NumberFormat("de-DE", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
+/** Dollars; amounts below ten cents with more digits, a chat answer costs fractions of a cent. */
+export const usd = (v: number | null | undefined) => (typeof v !== "number" ? "–" : v > 0 && v < 0.1 ? usd4.format(v) : usd2.format(v));

@@ -11,14 +11,17 @@ coach) can understand every number:
 
 from __future__ import annotations
 
+import math
 import statistics
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 
 from ..core.dates import day_start, local_day
 from ..db.store import Activity, Store
 from ..integrations.garmin import STRENGTH_TYPES
+from .profile import ProfileService
 
 WORK_SET_TYPES = {"normal", "failure", "dropset"}
 BASELINE_DAYS = 30
@@ -46,6 +49,60 @@ CARDIO_LABELS = {
 }
 
 
+def _minute_of(moment: datetime, day: date) -> int:
+    return (moment.date() - day).days * 1440 + moment.hour * 60 + moment.minute
+
+
+def _thin(points: list[list[int]], step: int) -> list[list[int]]:
+    """Average per ``step`` minutes – enough for a small preview."""
+    buckets: dict[int, list[int]] = defaultdict(list)
+    for minute, value in points:
+        buckets[minute // step].append(value)
+    return [[b * step + step // 2, round(statistics.fmean(v))] for b, v in sorted(buckets.items())]
+
+
+def minutes_in_zones(points: list[list[int]], max_hr: float) -> list[int]:
+    """Minutes in the five zones 50–60–70–80–90–100 % of the maximum heart rate.
+
+    A reading counts until the next one, at most five minutes (gaps: watch off).
+    """
+    zones = [0.0] * 5
+    for i, (minute, bpm) in enumerate(points):
+        length = min(5, points[i + 1][0] - minute) if i + 1 < len(points) else 0
+        share = bpm / max_hr
+        if share >= 0.5:
+            zones[min(4, int(share * 10 + 1e-9) - 5)] += length
+    return [round(z) for z in zones]
+
+
+def _closed(notes: list[list[int]], total: int | None, *, over: bool) -> list[list[int]]:
+    """A past day ends with its final total, whenever the last sync was."""
+    if over and notes and total is not None and total >= notes[-1][1] and notes[-1][0] < 1440:
+        return [*notes, [1440, total]]
+    return notes
+
+
+def steps_per_hour(snapshots: list[list[int]]) -> list[int | None]:
+    """Steps per hour from the totals noted at each sync.
+
+    Between two syncs the steps are spread evenly. Hours before the first or
+    after the last note stay None (unknown), except that the count starts at 0
+    at midnight if the first note is from the first hour.
+    """
+    if not snapshots:
+        return [None] * 24
+    points = [[0, 0], *snapshots] if snapshots[0][0] < 60 else snapshots
+    hours: list[float | None] = [None] * 24
+    for (m0, s0), (m1, s1) in pairwise(points):
+        if m1 <= m0:
+            continue
+        rate = max(0, s1 - s0) / (m1 - m0)
+        for h in range(m0 // 60, min(23, (m1 - 1) // 60) + 1):
+            overlap = min(m1, (h + 1) * 60) - max(m0, h * 60)
+            hours[h] = (hours[h] or 0) + rate * overlap
+    return [None if h is None else round(h) for h in hours]
+
+
 def clamp(v: float, lo: float = 0, hi: float = 100) -> float:
     return max(lo, min(hi, v))
 
@@ -54,7 +111,7 @@ def _z(value: float, history: list[float]) -> float | None:
     if len(history) < MIN_BASELINE:
         return None
     mean = statistics.fmean(history)
-    sd = statistics.pstdev(history) or 1.0
+    sd = math.sqrt(statistics.fmean((x - mean) ** 2 for x in history)) or 1.0  # pstdev is exact, but far slower
     return (value - mean) / max(sd, mean * 0.03)
 
 
@@ -259,6 +316,65 @@ class Analytics:
             },
             "recent_sessions": sessions,
             "has_data": bool(daily),
+            "course": self._course_preview(day),
+        }
+
+    # -- one day -------------------------------------------------------------
+    def _course_preview(self, day: date) -> dict[str, Any]:
+        """Heart rate and Body Battery of today in ten-minute steps for the tiles."""
+        course = self.store.get_intraday(day.isoformat())
+        hr = course.get("hr") or []
+        return {
+            "hr": _thin(hr, 10),
+            "bb": _thin(course.get("bb") or [], 10),
+            "hr_latest": hr[-1] if hr else None,
+            "bands": self._bands(day),
+        }
+
+    def _bands(self, day: date, sleep: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+        """Sleep and workouts as [start, end] minutes of ``day``."""
+        if sleep is None:
+            sleep = (self._daily(day, day).get(day.isoformat()) or {}).get("sleep") or {}
+        bands = []
+        if sleep.get("start") and sleep.get("end"):
+            try:
+                start, end = (_minute_of(datetime.fromisoformat(sleep[k]), day) for k in ("start", "end"))
+            except ValueError:  # stored by an older version
+                start = end = 0
+            if start < end and end > 0:
+                bands.append({"kind": "sleep", "title": "Schlaf", "start": start, "end": min(end, 1440)})
+        for s in reversed(self.sessions(day, day)):
+            start = _minute_of(datetime.fromtimestamp(s["start_ts"]), day)
+            end = start + round((s.get("duration_s") or 0) / 60)
+            bands.append({"kind": s["kind"], "title": s["title"], "id": s["id"], "start": start, "end": min(end, 1440)})
+        return bands
+
+    def day(self, day: date) -> dict[str, Any]:
+        iso = day.isoformat()
+        d = self._daily(day, day).get(iso) or {}
+        course = self.store.get_intraday(iso)
+        hr = course.get("hr") or []
+        week = self._daily(day - timedelta(days=7), day - timedelta(days=1)).values()
+        resting = [x["resting_hr"] for x in week if x.get("resting_hr")]
+        max_hr = ProfileService(self.store).values().get("max_hr")
+        return {
+            "date": iso,
+            "summary": {k: v for k, v in d.items() if k not in ("sleep", "hrv", "measured_until")},
+            "sleep": d.get("sleep"),
+            "sleep_goal_h": self._sleep_goal(),
+            "hrv": d.get("hrv"),
+            "recovery": self.recovery_series(day, day).get(iso),
+            "course": {
+                "hr": hr,
+                "bb": course.get("bb") or [],
+                "hrv": course.get("hrv") or [],
+                "steps_hourly": steps_per_hour(_closed(course.get("steps") or [], d.get("steps"), over=day < date.today())),
+            },
+            "events": course.get("events") or [],
+            "bands": self._bands(day, d.get("sleep") or {}),
+            "hr_stats": {"min": min(v for _, v in hr), "max": max(v for _, v in hr), "latest": hr[-1]} if hr else None,
+            "resting_hr_week": round(statistics.fmean(resting), 1) if resting else None,
+            "zones": {"max_hr": max_hr, "minutes": minutes_in_zones(hr, max_hr)} if hr and max_hr else None,
         }
 
     def trends(self, days: int) -> dict[str, Any]:

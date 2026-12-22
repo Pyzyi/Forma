@@ -43,8 +43,12 @@
 
   async function setTheme(value: Settings["theme"]) {
     app.applyTheme(value);
+    await save({ theme: value });
+  }
+
+  async function save(patch: Partial<Settings>) {
     try {
-      settings = await put<Settings>("/api/settings", { theme: value });
+      settings = await put<Settings>("/api/settings", patch);
     } catch (e) {
       app.toast(e instanceof ApiError ? e.message : "Speichern fehlgeschlagen.", "error");
     }
@@ -74,12 +78,31 @@
         <ProfileSection />
       {:else if tab === "connections"}
         <ConnectionsSection />
+        {#if settings}
+          <section class="card auto">
+            <div class="card-head"><h2 class="title">Automatische Synchronisation</h2></div>
+            <div class="frow">
+              <p class="tiny faint">Holt den heutigen Tag, solange die App offen ist. Im Hintergrund höchstens alle 15 Minuten. Neue Werte gibt es erst, wenn deine Uhr sie an Garmin Connect übertragen hat.</p>
+              <Segmented
+                label="Abstand"
+                bind:value={() => settings?.sync_minutes ?? 5, (v) => save({ sync_minutes: v })}
+                options={[
+                  { value: 5, label: "5 min" },
+                  { value: 15, label: "15 min" },
+                  { value: 30, label: "30 min" },
+                  { value: 60, label: "1 h" },
+                ]}
+              />
+            </div>
+          </section>
+        {/if}
       {:else if !settings}
         <div class="skeleton sk"></div>
       {:else if tab === "ai"}
         <AiSection bind:settings />
       {:else if tab === "security"}
         <SecuritySection />
+        <button class="btn btn-block signout" type="button" onclick={() => app.logout()}><Icon name="logout" size={17} /> Abmelden</button>
       {:else if tab === "privacy"}
         <PrivacySection bind:settings />
       {:else if tab === "appearance"}
@@ -118,6 +141,16 @@
 </div>
 
 <style>
+  .auto :global(.seg button) {
+    height: 38px;
+  }
+  .auto,
+  .signout {
+    margin-top: var(--s-4);
+  }
+  .signout {
+    height: 46px;
+  }
   .layout {
     display: grid;
     grid-template-columns: 210px minmax(0, 1fr);

@@ -36,17 +36,24 @@ def _configure_logging(level: str) -> None:
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
+BACKGROUND_LIVE_MINUTES = 15
+
+
 async def _scheduler(ctx: AppContext) -> None:
+    """Full sync every ``sync_interval_minutes``, a quick refresh of today in between."""
     await asyncio.sleep(20)
-    interval = ctx.settings.sync_interval_minutes * 60
     while True:
         try:
-            ctx.sessions.purge_expired()
-            if ctx.onboarding_complete and not ctx.sync.is_running:
-                await run_in_threadpool(ctx.sync.run)
+            await run_in_threadpool(ctx.sessions.purge_expired)
+            if ctx.onboarding_complete:
+                if ctx.sync.full_due(ctx.settings.sync_interval_minutes * 60):
+                    await run_in_threadpool(ctx.sync.run, automatic=True)
+                else:
+                    minutes = max(BACKGROUND_LIVE_MINUTES, ctx.store.get_settings().get("sync_minutes", 5))
+                    await run_in_threadpool(ctx.sync.run_live, minutes * 60)
         except Exception:
             log.exception("scheduled sync failed")
-        await asyncio.sleep(interval)
+        await asyncio.sleep(60)
 
 
 class _SelectiveGZip:
@@ -54,7 +61,7 @@ class _SelectiveGZip:
 
     def __init__(self, app: object) -> None:
         self.raw = app
-        self.gzip = GZipMiddleware(app, minimum_size=1024)  # type: ignore[arg-type]
+        self.gzip = GZipMiddleware(app, minimum_size=1024, compresslevel=5)  # type: ignore[arg-type]
 
     async def __call__(self, scope: dict, receive: object, send: object) -> None:  # type: ignore[type-arg]
         if scope["type"] == "http" and scope.get("path") == "/api/coach/chat":

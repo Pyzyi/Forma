@@ -50,6 +50,52 @@ export interface Sleep {
   score?: number;
   start?: string;
   end?: string;
+  avg_hr?: number;
+  spo2_avg?: number;
+  awakenings?: number;
+  respiration_avg?: number;
+}
+
+/** [minute since midnight, value] */
+export type Point = [number, number];
+
+export interface Band {
+  kind: "sleep" | "strength" | "cardio";
+  title: string;
+  start: number;
+  end: number;
+  id?: string;
+}
+
+export interface DayEvent {
+  type: "sleep" | "nap" | "activity" | "stress" | "recovery";
+  start: number;
+  minutes: number;
+  impact?: number;
+}
+
+export interface DayView {
+  date: string;
+  summary: Record<string, number | undefined>;
+  sleep: Sleep | null;
+  sleep_goal_h: number;
+  hrv: Dashboard["hrv"];
+  recovery: Recovery | null;
+  course: { hr: Point[]; bb: Point[]; hrv: Point[]; steps_hourly: (number | null)[] };
+  events: DayEvent[];
+  bands: Band[];
+  hr_stats: { min: number; max: number; latest: Point } | null;
+  resting_hr_week: number | null;
+  zones: { max_hr: number; minutes: number[] } | null;
+}
+
+export interface AiCosts {
+  account: { total: number | null; day: number | null; week: number | null; month: number | null; limit: number | null; limit_remaining: number | null; limit_reset: "daily" | "weekly" | "monthly" | null } | null;
+  error: string | null;
+  days: string[];
+  per_day: number[];
+  month: Record<"chat" | "brief", { requests: number; usd: number }>;
+  recorded: boolean;
 }
 
 export interface Session {
@@ -118,6 +164,7 @@ export interface Dashboard {
   series: Record<"hrv" | "resting_hr" | "sleep_h" | "steps" | "stress", (number | null)[]>;
   recent_sessions: Session[];
   has_data: boolean;
+  course: { hr: Point[]; bb: Point[]; hr_latest: Point | null; bands: Band[] };
 }
 
 export interface Trends {
@@ -148,6 +195,7 @@ export interface Settings {
   ai_consent_at: number | null;
   retention_days: number;
   theme: "dark" | "light" | "system";
+  sync_minutes: 5 | 15 | 30 | 60;
   version: string;
   demo: boolean;
 }
@@ -163,6 +211,7 @@ export interface AiModel {
 
 export interface SyncStatus {
   running: boolean;
+  kind: "full" | "live";
   phase: string;
   progress: number;
   message: string;

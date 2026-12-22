@@ -51,6 +51,7 @@ CHUNK_DAYS = 28  # the sleep range endpoint allows at most 31 days
 WEIGHT_CHUNK_DAYS = 364  # documented maximum of the weight range endpoint
 ACTIVITY_PAGE_SIZE = 99  # documented default page size
 MAX_ACTIVITY_PAGES = 200
+BATTERY_CHUNKS = 48  # half-hour resolution
 CALL_DELAY_S = 0.2  # be polite to Garmin; avoids 429 during backfill
 
 HRV_STATUSES = {"poor", "low", "unbalanced", "balanced"}
@@ -71,6 +72,11 @@ def _kg(value: Any) -> float | None:
     return round(kg, 2) if 20 <= kg <= 400 else None
 
 
+def _ms_to_s(value: Any) -> int | None:
+    ms = num(value, 0, 86_400_000)
+    return None if ms is None else round(ms / 1000)
+
+
 def normalize_summary(s: Any) -> dict[str, Any]:
     """One entry of ``/usersummary-service/v2/dailysummaries``."""
     s = as_dict(s)
@@ -89,6 +95,10 @@ def normalize_summary(s: Any) -> dict[str, Any]:
             "min_hr": integer(hr.get("minValue"), 20, 200),
             "max_hr": integer(hr.get("maxValue"), 40, 240),
             "stress_avg": integer(stress.get("avgLevel"), 0, 100),
+            "stress_rest_s": _ms_to_s(stress.get("restDurationInMillis")),
+            "stress_low_s": _ms_to_s(stress.get("lowStressDurationInMillis")),
+            "stress_medium_s": _ms_to_s(stress.get("mediumStressDurationInMillis")),
+            "stress_high_s": _ms_to_s(stress.get("highStressDurationInMillis")),
             "body_battery_high": integer(bb.get("maxValue"), 0, 100),
             "body_battery_low": integer(bb.get("minValue"), 0, 100),
             "body_battery_latest": integer(bb.get("latestValue"), 0, 100),
@@ -98,6 +108,8 @@ def normalize_summary(s: Any) -> dict[str, Any]:
             "intensity_min_vigorous": integer(intensity.get("vigorous"), 0, 1440),
             "spo2_avg": integer(dig(s, "pulseOx", "avgValue"), 50, 100),
             "respiration_avg": num(dig(s, "respiration", "avgValue"), 4, 60),
+            # When the watch last delivered data – later than that nothing is known.
+            "measured_until": integer(_epoch(dig(s, "wellnessChronology", "endTimestampGmt")), 0, 4_102_444_800),
         }
     )
 
@@ -116,7 +128,7 @@ def _local_iso(value: Any) -> str | None:
             dt = datetime.fromisoformat(s.replace("Z", "").replace(" ", "T"))
         except ValueError:
             return None
-        return dt.strftime("%Y-%m-%dT%H:%M")
+        return dt.replace(tzinfo=None).isoformat(timespec="minutes") if 2000 <= dt.year < 2100 else None
     v = num(value, 0, 4_102_444_800_000)
     if v is None:
         return None
@@ -139,6 +151,9 @@ def normalize_sleep(d: Any) -> dict[str, Any]:
             "start": _local_iso(dto.get("sleepStartTimestampLocal")),
             "end": _local_iso(dto.get("sleepEndTimestampLocal")),
             "respiration_avg": num(dto.get("averageRespirationValue"), 4, 60),
+            "avg_hr": integer(dto.get("avgHeartRate"), 25, 150),
+            "spo2_avg": integer(dto.get("averageSpO2Value"), 50, 100),
+            "awakenings": integer(dto.get("awakeCount"), 0, 100),
         }
     )
 
@@ -252,6 +267,104 @@ def normalize_weighins(items: Any) -> list[tuple[str | None, str, dict[str, Any]
     return out
 
 
+# -- course of a day -------------------------------------------------------------
+#
+# Points are ``[minute, value]`` with the minute in local wall-clock time since
+# midnight of the day they belong to (negative: the evening before).
+
+MAX_POINTS = 1500  # one per minute plus some slack
+EVENT_TYPES = {"SLEEP", "NAP", "ACTIVITY", "STRESS", "RECOVERY"}
+
+
+def _epoch(value: Any) -> int | None:
+    """Epoch milliseconds, an ISO time in GMT or ``{"date": …}`` → seconds."""
+    if isinstance(value, dict):  # ConnectTimestamp
+        value = value.get("date")
+    if isinstance(value, str):
+        return _parse_gmt(value.removesuffix("Z").split(".")[0])
+    ms = num(value, 0, 4_102_444_800_000)
+    return None if ms is None else int(ms // 1000)
+
+
+def _wall_minute(value: Any, day: date) -> int | None:
+    """A point in time → local minute relative to ``day``. In autumn the repeated
+    hour falls on the same minutes; its later readings win."""
+    ts = _epoch(value)
+    if ts is None or not 0 <= ts < 4_102_444_800:  # up to the year 2100
+        return None
+    local = datetime.fromtimestamp(ts)
+    return (local.date() - day).days * 1440 + local.hour * 60 + local.minute
+
+
+def _points(rows: Any, day: date, columns: tuple[int, int], limits: tuple[int, int], earliest: int = 0) -> list[list[int]]:
+    """``columns``: indexes of time and value in a row; ``limits``: plausible values."""
+    time_index, value_index = columns
+    out: dict[int, int] = {}
+    for row in as_list(rows)[: 4 * MAX_POINTS]:
+        if not isinstance(row, list) or len(row) <= max(time_index, value_index):
+            continue
+        minute, value = _wall_minute(row[time_index], day), integer(row[value_index], *limits)
+        if minute is not None and value is not None and earliest <= minute < 1440:
+            out[minute] = value
+    return [[m, out[m]] for m in sorted(out)][:MAX_POINTS]
+
+
+def _columns(descriptors: Any, index_key: str, name_key: str) -> dict[str, int]:
+    """Column layout of a value array: name (lower case) → index."""
+    out = {}
+    for d in as_list(descriptors)[:20]:
+        name, index = text(dig(d, name_key), 40), integer(dig(d, index_key), 0, 20)
+        if name and index is not None:
+            out[name.lower()] = index
+    return out
+
+
+def normalize_heart_rate(d: Any, day: date) -> list[list[int]]:
+    """``DailyHeartRateDTO`` → points in bpm."""
+    d = as_dict(d)
+    cols = _columns(d.get("heartRateValueDescriptors"), "index", "key")
+    return _points(d.get("heartRateValues"), day, (cols.get("timestamp", 0), cols.get("heartrate", 1)), (25, 250))
+
+
+def normalize_hrv_readings(d: Any, day: date) -> list[list[int]]:
+    """Five-minute HRV readings of the night that ends on ``day``."""
+    rows = [[r.get("readingTimeGMT"), r.get("hrvValue")] for r in as_list(as_dict(d).get("hrvReadings")) if isinstance(r, dict)]
+    return _points(rows, day, (0, 1), (5, 300), earliest=-720)
+
+
+def normalize_battery_report(d: Any) -> tuple[str, dict[str, Any]] | None:
+    """``BodyBatteryDailyReportDTO`` → (day, {"bb": points, "events": …})."""
+    d = as_dict(d)
+    iso = day_str(d.get("date"))
+    if not iso:
+        return None
+    day = date.fromisoformat(iso)
+    cols = _columns(d.get("bodyBatteryValueDescriptorDTOList"), "bodyBatteryValueDescriptorIndex", "bodyBatteryValueDescriptorKey")
+    rows = as_list(d.get("bodyBatteryValuesArray"))
+    level = cols.get("bodybatterylevel")
+    if level is None:  # undocumented layouts: [time, level] or [time, status, level, …]
+        first = next((r for r in rows if isinstance(r, list) and len(r) > 1), [])
+        level = 1 if len(first) > 1 and not isinstance(first[1], str) else 2
+    events = []
+    for e in as_list(d.get("bodyBatteryActivityEvent"))[:50]:
+        kind = text(dig(e, "eventType"), 20)
+        start = _wall_minute(dig(e, "eventStartTimeGmt"), day)
+        length = num(dig(e, "durationInMilliseconds"), 0, 86_400_000)
+        if kind not in EVENT_TYPES or start is None or length is None or not -1440 < start < 1440:
+            continue
+        events.append(
+            prune(
+                {
+                    "type": kind.lower(),
+                    "start": start,
+                    "minutes": round(length / 60_000),
+                    "impact": integer(dig(e, "bodyBatteryImpact"), -100, 100),
+                }
+            )
+        )
+    return iso, prune({"bb": _points(rows, day, (cols.get("timestamp", 0), level), (0, 100)) or None, "events": events or None})
+
+
 def _fingerprint(api_key: str) -> str:
     return hashlib.sha256(api_key.encode()).hexdigest()
 
@@ -329,6 +442,9 @@ class GarminSession(Protocol):
 
     def profile(self) -> dict[str, Any]: ...
     def days(self, start: str, end: str) -> tuple[dict[str, dict[str, Any]], bool]: ...
+    def summary(self, day: str) -> dict[str, Any]: ...
+    def battery(self, start: str, end: str) -> dict[str, dict[str, Any]] | None: ...
+    def course(self, day: str, with_hrv: bool = True) -> tuple[dict[str, Any], bool]: ...
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]: ...
     def weighins(self, start: str, end: str) -> list[tuple[str | None, str, dict[str, Any]]]: ...
     def close(self) -> None: ...
@@ -342,6 +458,7 @@ class _DeniedError(Exception):
     """Garmin refuses one data set for this key (400/403); reported, not retried."""
 
 
+HEART_COURSE = "Pulsverlauf"
 DAILY_LABELS = {"Tageswerte", "Schlaf", "HRV", "VO2max"}
 SERVICE_LABELS = {
     "usersummary-service": "Tageswerte",
@@ -350,6 +467,7 @@ SERVICE_LABELS = {
     "metrics-service": "VO2max",
     "activitylist-service": "Aktivitäten",
     "weight-service": "Gewicht",
+    "wellness-service": HEART_COURSE,
     "biometric-service": "Herzfrequenz-Zonen",
 }
 
@@ -418,7 +536,7 @@ class _LiveSession:
             return self._get(path, params)
         except _DeniedError as exc:
             log.info("Garmin call %s denied: %s", service, exc)
-            self.denied.add(SERVICE_LABELS.get(service, service))
+            self.denied.add("Body-Battery-Verlauf" if "bodyBattery" in path else SERVICE_LABELS.get(service, service))
             return None
         except _SoftError as exc:
             log.info("Garmin call %s failed: %s", service, exc)
@@ -472,6 +590,41 @@ class _LiveSession:
             if v := normalize_vo2max(item):
                 put(v[0], "vo2max", v[1])
         return out, self.failed_calls == before
+
+    def summary(self, day: str) -> dict[str, Any]:
+        """Daily totals of one day – a single call, for frequent refreshes."""
+        day = _iso(day)
+        reply = self._call("/usersummary-service/v2/dailysummaries", {"startDate": day, "endDate": day})
+        for s in as_list(dig(reply, "data")):
+            if day_str(dig(s, "calendarDate")) == day:
+                return normalize_summary(s)
+        return {}
+
+    def battery(self, start: str, end: str) -> dict[str, dict[str, Any]] | None:
+        """Body Battery courses of at most 31 days with one call; None if it failed."""
+        path = "/wellness-service/wellness/bodyBattery/reports/daily"
+        params = {"startDate": _iso(start), "endDate": _iso(end)}
+        before = self.failed_calls
+        time.sleep(CALL_DELAY_S)
+        try:
+            reply = self._get(path, {**params, "chunks": BATTERY_CHUNKS})
+        except (_DeniedError, _SoftError):  # finer resolution refused: take Garmin's default
+            reply = self._call(path, params)
+        if self.failed_calls > before:
+            return None
+        return {r[0]: r[1] for r in map(normalize_battery_report, as_list(reply)) if r}
+
+    def course(self, day: str, with_hrv: bool = True) -> tuple[dict[str, Any], bool]:
+        """Heart rate (and nightly HRV) of one day, and whether that is all there is."""
+        d = date.fromisoformat(day)
+        before, refused = self.failed_calls, HEART_COURSE in self.denied
+        self.denied.discard(HEART_COURSE)
+        hr = normalize_heart_rate(self._call("/wellness-service/wellness/dailyHeartRate", {"date": d.isoformat()}), d)
+        hrv = normalize_hrv_readings(self._call(f"/hrv-service/hrv/{d.isoformat()}"), d) if with_hrv else []
+        ok = self.failed_calls == before and HEART_COURSE not in self.denied
+        if refused:  # noted for an earlier day
+            self.denied.add(HEART_COURSE)
+        return prune({"hr": hr or None, "hrv": hrv or None}), ok
 
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]:
         start, end = _iso(start), _iso(end)

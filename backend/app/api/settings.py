@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
@@ -14,7 +15,7 @@ from .. import __version__
 from ..core import guard
 from ..core.auth import SetupCode
 from ..core.crypto import KeyRing, erase_and_rotate
-from ..db.store import AUDIT_KEEP_TOTAL
+from ..db.store import AUDIT_KEEP_TOTAL, now
 from ..integrations.base import IntegrationError
 from ..integrations.openrouter import validate_model
 from ..services.profile import HEALTH_FIELDS
@@ -22,6 +23,7 @@ from .auth import begin_attempt, check_password
 from .deps import AuthSession, Ctx, clear_session_cookies, data_write
 
 router = APIRouter(prefix="/api", tags=["settings"])
+_export_lock = threading.Lock()
 
 DEFAULTS: dict[str, Any] = {
     "ai_model": None,
@@ -31,6 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "ai_consent_at": None,
     "retention_days": 730,
     "theme": "dark",
+    "sync_minutes": 5,
 }
 
 
@@ -42,6 +45,7 @@ class SettingsUpdate(BaseModel):
     ai_consent: bool | None = None
     retention_days: Annotated[int, Field(ge=0, le=3650)] | None = None
     theme: Literal["dark", "light", "system"] | None = None
+    sync_minutes: Literal[5, 15, 30, 60] | None = None
 
 
 class PasswordConfirm(BaseModel):
@@ -108,6 +112,8 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
             "profile": ctx.profile.effective(),
             "settings": _settings(ctx),
             "daily_metrics": ctx.store.get_daily_range(far_past, far_future),
+            "intraday": ctx.store.get_intraday_range(far_past, far_future),
+            "ai_costs": ctx.store.get_ai_costs(far_past),
             "activities": [{"id": a.id, "source": a.source, "start_ts": a.start_ts, "linked_id": a.linked_id, **a.payload} for a in acts],
             "body_measurements": ctx.store.get_body_range(far_past, far_future),
             "exercise_templates": ctx.store.get_templates(),
@@ -127,11 +133,20 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
             "notes": "Nicht enthalten: Passwort-Hash, Sitzungs- und Geräte-Tokens, API-Schlüssel.",
         }
 
-    data = await run_in_threadpool(collect)
+    def build() -> bytes:
+        return json.dumps(collect(), ensure_ascii=False, separators=(",", ":")).encode()
+
+    # Holds everything in memory at once: several in parallel could exhaust the container.
+    if not _export_lock.acquire(blocking=False):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Es läuft bereits ein Export. Bitte kurz warten.")
+    try:
+        data = await run_in_threadpool(build)
+    finally:
+        _export_lock.release()
     ctx.store.audit("privacy.export")
     filename = f"forma-export-{datetime.now(UTC).strftime('%Y%m%d')}.json"
     return Response(
-        json.dumps(data, ensure_ascii=False, indent=1),
+        data,
         media_type="application/json",
         headers={"content-disposition": f'attachment; filename="{filename}"'},
     )
@@ -148,6 +163,10 @@ async def erase_health(body: PasswordConfirm, request: Request, ctx: Ctx, _: Aut
                 # Late writes (a coach answer still streaming, a briefing) are dropped.
                 with ctx.guard.change(guard.DATA, guard.COACH):
                     ctx.store.erase_health_data(HEALTH_FIELDS)
+                    # The next automatic sync waits its normal interval, so there
+                    # is time to disconnect a source first.
+                    for state in ("full", "garmin_live"):
+                        ctx.store.update_sync_state(state, last_attempt=now(), last_success=now())
                 ctx.db.vacuum()
             return ok
 

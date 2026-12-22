@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { get, post } from "./lib/api";
+  import { get } from "./lib/api";
   import { app } from "./lib/app.svelte";
   import { link, router } from "./lib/router.svelte";
   import { relative } from "./lib/format";
@@ -12,6 +12,8 @@
   import Login from "./routes/Login.svelte";
   import Onboarding from "./routes/Onboarding.svelte";
   import Today from "./routes/Today.svelte";
+  import Day from "./routes/Day.svelte";
+  import Metric from "./routes/Metric.svelte";
   import Trends from "./routes/Trends.svelte";
   import Training from "./routes/Training.svelte";
   import Coach from "./routes/Coach.svelte";
@@ -27,12 +29,24 @@
 
   let bootError = $state<string | null>(null);
 
-  // Ticks once a minute so relative labels ("vor 5 Min.") stay current.
-  let clock = $state(Date.now());
+  // Every minute, and when the app comes back to the front: ask for fresh data.
+  // The server only syncs if the chosen interval has passed.
   $effect(() => {
-    const timer = setInterval(() => (clock = Date.now()), 60_000);
-    return () => clearInterval(timer);
+    const tick = () => {
+      app.clock = Date.now();
+      void app.refreshLive();
+    };
+    const onVisible = () => {
+      if (!document.hidden) tick();
+    };
+    const timer = setInterval(tick, 60_000);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   });
+  const section = $derived(router.path === "/day" || router.path === "/metric" ? "/" : router.path);
   const ready = $derived(app.auth?.authenticated && app.auth?.onboarding_complete);
 
   async function bootstrapSession() {
@@ -42,7 +56,8 @@
     } catch {
       /* default theme */
     }
-    app.pollSync();
+    await app.pollSync();
+    void app.refreshLive();
   }
 
   onMount(async () => {
@@ -54,19 +69,13 @@
     }
   });
 
-  async function logout() {
-    try {
-      await post("/api/auth/logout");
-    } finally {
-      await app.loadAuth();
-    }
-  }
-
   async function onAuthenticated() {
     await app.loadAuth();
     if (ready) await bootstrapSession();
   }
 </script>
+
+<svelte:head><title>{section === "/" && router.path !== "/" ? (router.path === "/day" ? "Mein Tag" : "Details") : NAV.find((i) => i.href === section)?.label} · Forma</title></svelte:head>
 
 <Toasts />
 
@@ -84,7 +93,7 @@
       <a href="/" {@attach link} class="brand"><Logo /></a>
       <nav aria-label="Hauptnavigation">
         {#each NAV as item (item.href)}
-          <a href={item.href} {@attach link} class={["nav-item", { active: router.path === item.href }]} aria-current={router.path === item.href ? "page" : undefined}>
+          <a href={item.href} {@attach link} class={["nav-item", { active: section === item.href }]} aria-current={section === item.href ? "page" : undefined}>
             <Icon name={item.icon} size={19} />
             <span>{item.label}</span>
           </a>
@@ -97,11 +106,11 @@
             <span class="grow">{app.sync.message || "Synchronisiere…"}</span>
           {:else}
             <Icon name="refresh" size={15} />
-            <span class="grow">Sync {relative(app.sync?.finished_at, clock)}</span>
+            <span class="grow">Sync {relative(app.sync?.finished_at, app.clock)}</span>
           {/if}
         </button>
         {#if app.auth.demo}<span class="pill demo">Demo-Modus</span>{/if}
-        <button class="nav-item logout" type="button" onclick={logout}><Icon name="logout" size={19} /><span>Abmelden</span></button>
+        <button class="nav-item logout" type="button" onclick={() => app.logout()}><Icon name="logout" size={19} /><span>Abmelden</span></button>
       </div>
     </aside>
 
@@ -109,6 +118,8 @@
       {#key router.path}
         <div class="fade-up">
           {#if router.path === "/"}<Today />
+          {:else if router.path === "/day"}<Day />
+          {:else if router.path === "/metric"}<Metric />
           {:else if router.path === "/trends"}<Trends />
           {:else if router.path === "/training"}<Training />
           {:else if router.path === "/coach"}<Coach />
@@ -120,7 +131,7 @@
 
     <nav class="tabbar" aria-label="Navigation">
       {#each NAV as item (item.href)}
-        <a href={item.href} {@attach link} class={["tab", { active: router.path === item.href }]}>
+        <a href={item.href} {@attach link} class={["tab", { active: section === item.href }]} aria-current={section === item.href ? "page" : undefined}>
           <Icon name={item.icon} size={22} />
           <span>{item.href === "/settings" ? "Mehr" : item.label}</span>
         </a>

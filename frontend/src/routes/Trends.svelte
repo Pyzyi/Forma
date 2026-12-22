@@ -36,10 +36,12 @@
   let data = $state<Trends | null>(null);
   let error = $state<string | null>(null);
 
+  let shown = 0;
   $effect(() => {
     void app.dataVersion;
     const days = range;
-    data = null;
+    if (days !== shown) data = null; // a background refresh keeps the charts visible
+    shown = days;
     get<Trends>(`/api/trends?days=${days}`)
       .then((d) => {
         if (days === range) data = d;

@@ -117,6 +117,24 @@ MIGRATIONS: list[str] = [
     -- Personal API replaced it and nothing reads them any more.
     DELETE FROM secrets WHERE name = 'garmin_tokens';
     """,
+    # 3: course of a day (heart rate, Body Battery, HRV, step counts), one
+    # encrypted record per day, and what the AI coach cost per day.
+    """
+    CREATE TABLE intraday (
+        day         TEXT    PRIMARY KEY,
+        payload_enc BLOB    NOT NULL,
+        updated_at  INTEGER NOT NULL,
+        complete    INTEGER NOT NULL DEFAULT 0,  -- nothing more to fetch for this day
+        attempts    INTEGER NOT NULL DEFAULT 0   -- fetches that failed in part
+    );
+    CREATE TABLE ai_costs (
+        day      TEXT    NOT NULL,
+        kind     TEXT    NOT NULL,
+        requests INTEGER NOT NULL,
+        usd      REAL    NOT NULL,
+        PRIMARY KEY (day, kind)
+    );
+    """,
 ]
 
 

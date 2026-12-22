@@ -21,6 +21,9 @@ SESSION_COOKIE_SECURE = "__Host-forma_session"
 DEVICE_COOKIE = "forma_device"
 DEVICE_COOKIE_SECURE = "__Host-forma_device"
 CSRF_HEADER = "x-csrf-token"
+# Sent by the page for requests nobody asked for (automatic refresh). They do not
+# count as activity, so an open tab still signs out after the idle time.
+BACKGROUND_HEADER = "x-background"
 
 
 def get_ctx(request: Request) -> AppContext:
@@ -55,7 +58,8 @@ def authenticated_session(request: Request, ctx: AppContext) -> Session | None:
     session = ctx.sessions.validate(session_token(request))
     if session is None or not csrf_matches(session, request.headers.get(CSRF_HEADER)):
         return None
-    ctx.sessions.touch(session)
+    if BACKGROUND_HEADER not in request.headers:
+        ctx.sessions.touch(session)
     return session
 
 
@@ -68,7 +72,8 @@ def require_session(request: Request, ctx: Ctx) -> Session:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Nicht angemeldet.")
     if not csrf_matches(session, request.headers.get(CSRF_HEADER)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "CSRF-Prüfung fehlgeschlagen.")
-    ctx.sessions.touch(session)
+    if BACKGROUND_HEADER not in request.headers:
+        ctx.sessions.touch(session)
     request.state.session = session
     return session
 

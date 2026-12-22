@@ -9,7 +9,8 @@ import math
 import random
 import time
 from collections.abc import Iterator
-from datetime import UTC, date, datetime, timedelta
+from datetime import date, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 
 from .base import IntegrationError
@@ -56,7 +57,7 @@ def _training_days(days: int = 400) -> list[tuple[date, str]]:
 
 
 def _workout_start(d: date) -> int:
-    return int(datetime(d.year, d.month, d.day, 17, 30, tzinfo=UTC).timestamp())
+    return int(datetime(d.year, d.month, d.day, 17, 30).timestamp())
 
 
 class FakeGarminSession:
@@ -75,7 +76,7 @@ class FakeGarminSession:
         s, e = date.fromisoformat(start), date.fromisoformat(end)
         out = {}
         while s <= e:
-            out[s.isoformat()] = self.day(s.isoformat())
+            out[s.isoformat()] = self._totals(s.isoformat())
             s += timedelta(days=1)
         return out, True
 
@@ -102,6 +103,10 @@ class FakeGarminSession:
             "stress_avg": max(5, min(80, int(28 - 5 * trend + r.gauss(0, 6)))),
             "body_battery_high": max(30, min(100, int(84 + 8 * trend + r.gauss(0, 6)))),
             "body_battery_low": max(5, min(60, int(22 + r.gauss(0, 6)))),
+            "stress_rest_s": int(28_000 + r.gauss(0, 3000)),
+            "stress_low_s": int(17_000 + r.gauss(0, 2000)),
+            "stress_medium_s": int(6_500 + r.gauss(0, 1500)),
+            "stress_high_s": int(1_900 + r.gauss(0, 500)),
             "body_battery_latest": max(5, min(100, int(64 + r.gauss(0, 10)))),
             "intensity_min_moderate": max(0, int(r.gauss(25, 12))),
             "intensity_min_vigorous": max(0, int(r.gauss(15, 10))),
@@ -116,6 +121,9 @@ class FakeGarminSession:
                 "score": max(40, min(98, int(78 + 8 * trend + r.gauss(0, 6)))),
                 "start": f"{(d - timedelta(days=1)).isoformat()}T23:{r.randint(0, 50):02d}",
                 "end": f"{day}T07:{r.randint(0, 40):02d}",
+                "avg_hr": rhr + 3,
+                "spo2_avg": int(r.uniform(94, 98)),
+                "awakenings": r.randint(0, 4),
             },
             "hrv": {
                 "last_night": hrv,
@@ -128,6 +136,90 @@ class FakeGarminSession:
         if d.weekday() in (1, 6):  # VO2max is re-estimated after runs
             payload["vo2max"] = round(51.0 + 0.6 * trend, 1)
         return payload
+
+    def _totals(self, day: str) -> dict[str, Any]:
+        """The day with Body Battery figures that match its course."""
+        levels = [v for _, v in self._battery(date.fromisoformat(day))]
+        ups = sum(max(0, b - a) for a, b in pairwise(levels))
+        downs = sum(max(0, a - b) for a, b in pairwise(levels))
+        battery = {"high": max(levels), "low": min(levels), "latest": levels[-1], "charged": min(100, ups), "drained": min(100, downs)}
+        return self.day(day) | {f"body_battery_{k}": v for k, v in battery.items()}
+
+    def _spans(self, d: date) -> list[tuple[int, int, int]]:
+        """Workouts as (start minute, end minute, average heart rate)."""
+        out = []
+        for _, ts, a in self.activities(d.isoformat(), d.isoformat()):
+            t = datetime.fromtimestamp(ts)
+            out.append((t.hour * 60 + t.minute, t.hour * 60 + t.minute + a["duration_s"] // 60, a["avg_hr"]))
+        return out
+
+    @staticmethod
+    def _until(d: date) -> int:
+        t = datetime.now()
+        return t.hour * 60 + t.minute if d == date.today() else 1439
+
+    def _battery(self, d: date) -> list[list[int]]:
+        awake = 420 + int(self.day(d.isoformat())["sleep"]["end"][14:16])
+        spans, level, out = self._spans(d), 30.0, []
+        for m in range(0, self._until(d) + 1, 30):
+            out.append([m, round(max(5.0, min(98.0, level)))])
+            busy = any(a <= m + 15 <= b for a, b, _ in spans)
+            level += -12 if busy else 3.9 if m < awake - 15 else -1.6
+        return out
+
+    def summary(self, day: str) -> dict[str, Any]:
+        return {k: v for k, v in self._totals(day).items() if k not in ("sleep", "hrv", "vo2max")}
+
+    def battery(self, start: str, end: str) -> dict[str, dict[str, Any]] | None:
+        s, e = date.fromisoformat(start), date.fromisoformat(end)
+        days = [s + timedelta(days=i) for i in range((e - s).days + 1)]
+        return {d.isoformat(): {"bb": self._battery(d), "events": self._events(d)} for d in days}
+
+    def course(self, day: str, with_hrv: bool = True) -> tuple[dict[str, Any], bool]:
+        return self._course(date.fromisoformat(day)), True
+
+    def _night(self, d: date) -> tuple[int, int]:
+        sleep = self.day(d.isoformat())["sleep"]
+        return int(sleep["start"][14:16]) - 60, 420 + int(sleep["end"][14:16])
+
+    def _events(self, d: date) -> list[dict[str, Any]]:
+        asleep, awake = self._night(d)
+        until = self._until(d)
+        out: list[dict[str, Any]] = [{"type": "sleep", "start": asleep, "minutes": awake - asleep, "impact": 56}]
+        out += [
+            {"type": "activity", "start": a, "minutes": b - a, "impact": -round((b - a) * 0.21)} for a, b, _ in self._spans(d) if a < until
+        ]
+        if until > 940:
+            out.append({"type": "stress", "start": 880, "minutes": 45, "impact": -6})
+        return out
+
+    def _course(self, d: date) -> dict[str, Any]:
+        r = _rng("course", d)
+        total = self.day(d.isoformat())
+        until, spans = self._until(d), self._spans(d)
+        rest = total["resting_hr"]
+        hr = []
+        awake = self._night(d)[1]
+        for m in range(0, until + 1, 2):
+            busy = next((h for a, b, h in spans if a <= m <= b), None)
+            if busy:
+                bpm = busy + 14 * math.sin(m / 3.1) + r.gauss(0, 4)
+            elif m < awake:
+                bpm = rest + 2 * math.sin(m / 41) + r.gauss(0, 1.6)
+            else:
+                bpm = rest + 21 + 7 * math.sin(m / 57) + 5 * math.sin(m / 17) + r.gauss(0, 4)
+            hr.append([m, max(38, min(195, round(bpm)))])
+        hrv = [
+            [m, max(20, round(total["hrv"]["last_night"] + 9 * math.sin(m / 50) + r.gauss(0, 6)))] for m in range(-10, min(until, 425), 5)
+        ]
+        weights = [0.02 if m < awake else 1.1 + 0.9 * math.sin((m - awake) / 95) for m in range(0, 1440, 15)]
+        scale = total["steps"] / sum(w for i, w in enumerate(weights) if i * 15 <= until)
+        steps, acc = [], 0.0
+        for i, w in enumerate(weights):
+            if i * 15 <= until:
+                steps.append([i * 15, round(acc)])
+                acc += w * scale
+        return {"hr": hr, "hrv": hrv, "steps": steps}
 
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]:
         s, e = date.fromisoformat(start), date.fromisoformat(end)
@@ -143,7 +235,7 @@ class FakeGarminSession:
                         {
                             "type": "strength_training",
                             "name": f"Krafttraining – {split}",
-                            "start_local": datetime.fromtimestamp(st, UTC).strftime("%Y-%m-%dT%H:%M:%S"),
+                            "start_local": datetime.fromtimestamp(st).strftime("%Y-%m-%dT%H:%M:%S"),
                             "duration_s": 3900,
                             "calories": int(r.uniform(320, 480)),
                             "avg_hr": int(r.uniform(108, 124)),
@@ -161,7 +253,7 @@ class FakeGarminSession:
                 r = _rng("run", d)
                 km = 10.5 if d.weekday() == 6 else r.uniform(5, 8)
                 dur = int(km * r.uniform(310, 345))
-                st = int(datetime(d.year, d.month, d.day, 7, 15, tzinfo=UTC).timestamp())
+                st = int(datetime(d.year, d.month, d.day, 7, 15).timestamp())
                 out.append(
                     (
                         f"garmin:8{d.strftime('%Y%m%d')}2",
@@ -169,7 +261,7 @@ class FakeGarminSession:
                         {
                             "type": "running",
                             "name": "Langer Lauf" if d.weekday() == 6 else "Lockerer Lauf",
-                            "start_local": datetime.fromtimestamp(st, UTC).strftime("%Y-%m-%dT%H:%M:%S"),
+                            "start_local": datetime.fromtimestamp(st).strftime("%Y-%m-%dT%H:%M:%S"),
                             "duration_s": dur,
                             "distance_m": int(km * 1000),
                             "calories": int(km * 68),
@@ -278,6 +370,10 @@ class FakeOpenRouterClient:
     def __init__(self, api_key: str) -> None:
         if not api_key.startswith("sk-or-"):
             raise IntegrationError("Der OpenRouter-API-Key hat ein ungültiges Format (sk-or-…).", auth=True)
+        self.last_cost: float | None = None
+
+    def usage(self) -> dict[str, Any]:
+        return {"total": 4.27, "day": 0.06, "week": 0.41, "month": 1.84, "limit": 5.0, "limit_remaining": 3.16, "limit_reset": "monthly"}
 
     def __enter__(self) -> FakeOpenRouterClient:
         return self
@@ -320,6 +416,7 @@ class FakeOpenRouterClient:
     )
 
     def complete(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 900) -> str:
+        self.last_cost = 0.0231
         return self._BRIEF
 
     def stream(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 1200) -> Iterator[str]:
@@ -335,3 +432,4 @@ class FakeOpenRouterClient:
         for word in answer.split(" "):
             time.sleep(0.01)
             yield word + " "
+        self.last_cost = 0.0117

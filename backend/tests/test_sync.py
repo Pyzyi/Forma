@@ -31,6 +31,14 @@ class FakeSession:
         self._activities = activities or []
         self.failed_calls = 0
         self.denied: set[str] = set()
+        self.calls: list[str] = []
+        self.steps = 1000
+        self.limited = False
+        self.course_days: list[str] = []
+        self.fail_courses: set[str] = set()
+        self.fail_battery = False
+        self.early_days: set[str] = set()  # the watch has not handed over the evening yet
+        self.limit_after: int | None = None  # 429 after that many course calls
         self.abort_activities = False  # raise like a 429
         self.fail_activities = 0  # number of upcoming activities() calls that fail softly
 
@@ -54,6 +62,25 @@ class FakeSession:
         for d in requested:
             out[d] = {"sleep": {"total_s": 25_000}} if d in self.partial_on else {"resting_hr": 50, "steps": 1000}
         return out, not (self.partial_on & set(requested))
+
+    def summary(self, day: str) -> dict[str, Any]:
+        self.calls.append("summary")
+        if self.limited:
+            raise IntegrationError("rate limited", rate_limited=True)
+        return {"steps": self.steps}
+
+    def battery(self, start: str, end: str) -> dict[str, dict[str, Any]] | None:
+        return None if self.fail_battery else {}
+
+    def course(self, day: str, with_hrv: bool = True) -> tuple[dict[str, Any], bool]:
+        self.course_days.append(day)
+        if self.limit_after is not None and len(self.course_days) > self.limit_after:
+            raise IntegrationError("rate limited", rate_limited=True)
+        if day in self.fail_courses:
+            self.failed_calls += 1
+            return {}, False
+        end = 1000 if day in self.early_days else 1430
+        return {"hr": [[60, 50], [end, 52]]}, True
 
     def activities(self, start: str, end: str) -> list[tuple[str, int, dict[str, Any]]]:
         self.activity_spans.append((start, end))
@@ -162,7 +189,8 @@ def test_days_are_fetched_in_ranges(store: Store, integ: FakeIntegrations) -> No
 
 
 @pytest.mark.usefixtures("small_chunks")
-def test_backfill_resumes_after_error(store: Store, integ: FakeIntegrations) -> None:
+def test_backfill_resumes_after_error(store: Store, integ: FakeIntegrations, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.sync.RECENT_REFRESH_DAYS", 2)
     store.set_secret("garmin_api_key", "{}")
     sync = engine(store, integ)
     integ.garmin.current = FakeSession(fail_on=set(days_back(6)))
@@ -213,7 +241,8 @@ def test_gap_longer_than_backfill_is_bounded(store: Store, integ: FakeIntegratio
     assert integ.garmin.current.fetched == days_back(*range(10))
 
 
-def test_increased_backfill_extends_history(store: Store, integ: FakeIntegrations) -> None:
+def test_increased_backfill_extends_history(store: Store, integ: FakeIntegrations, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("app.services.sync.RECENT_REFRESH_DAYS", 2)
     store.set_secret("garmin_api_key", "{}")
     store.update_sync_state("garmin", cursor=days_back(9)[0], last_success=now())
     engine(store, integ, backfill=14).run()

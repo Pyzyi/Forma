@@ -28,6 +28,9 @@
 
 1. **Sync** (alle `FORMA_SYNC_INTERVAL_MINUTES`, beim ersten Mal `FORMA_INITIAL_BACKFILL_DAYS` rückwirkend):
    - Garmin (offizielle Personal API): Tageswerte (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, SpO₂, Atmung …), VO2max-Verlauf, Aktivitäten, Gewicht und Körperfett, Herzfrequenzzonen (max. Puls, Laktatschwelle). Der gespeicherte API-Schlüssel wird gegen ein Zugriffstoken (max. 24 h) getauscht, das nur im Arbeitsspeicher liegt. Abgerufen wird in Blöcken von höchstens 28 Tagen; jeder Block wird einzeln gespeichert.
+   - Tagesverläufe (Puls, Body Battery, HRV der Nacht) für heute und alle noch offenen Tage, neueste zuerst, 15 je Lauf, bis 365 Tage erreicht sind. Endet ein Verlauf früh, weil die Uhr noch nicht übertragen hat, wird er eine Woche lang erneut geholt.
+   - Dazwischen eine **schnelle Aktualisierung** nur für heute (wenige Abrufe, neue Trainings höchstens alle 15 Minuten): alle 5 bis 60 Minuten, solange die App offen ist, sonst höchstens alle 15 Minuten. Bremst Garmin (429), pausieren die automatischen Abrufe bei Garmin 15 Minuten, bei Wiederholung doppelt so lange, bis zu 6 Stunden.
+   - Schritte liefert Garmin nur als Tagessumme. Forma merkt sich die Summe bei jeder Aktualisierung und berechnet daraus die Stunden.
    - Hevy: Workouts inklusive Änderungen und Löschungen (Events-Endpunkt), Übungsvorlagen, Körpermaße.
    - Normalisierung in ein gemeinsames Format. Jedes Feld wird geprüft und begrenzt; was nicht passt, wird verworfen.
 2. **Deduplizierung**: Ein Hevy-Workout, das sich zeitlich mit einer Garmin-Krafteinheit überschneidet, wird mit ihr verknüpft. Angezeigt wird eine Einheit mit den Satzdaten aus Hevy und der Herzfrequenz aus Garmin.

@@ -87,6 +87,8 @@ def test_export_covers_every_table_with_personal_data(client: TestClient, ctx: A
         "settings": "settings",
         "daily_metrics": "daily_metrics",
         "activities": "activities",
+        "intraday": "intraday",
+        "ai_costs": "ai_costs",
         "body_measurements": "body_measurements",
         "exercise_templates": "exercise_templates",
         "coach_messages": "coach_messages",
@@ -114,7 +116,7 @@ def test_erase_health(client: TestClient, ctx: AppContext, synced: dict[str, str
     r = client.post("/api/privacy/erase-health", json={"password": PASSWORD}, headers=synced)
     assert r.status_code == 200
     conn = ctx.db.conn()
-    for table in ("daily_metrics", "activities", "body_measurements", "coach_messages", "coach_briefs", "sync_state"):
+    for table in ("daily_metrics", "activities", "body_measurements", "coach_messages", "coach_briefs", "intraday"):
         assert conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0, table  # noqa: S608
     # Account, connections and preferences survive; health fields of the profile do not.
     assert client.get("/api/dashboard", headers=synced).status_code == 200

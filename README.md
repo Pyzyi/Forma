@@ -33,6 +33,12 @@ Erholungs-Score aus HRV, Ruhepuls und Schlaf, dazu Schlafphasen, Body Battery, T
 
 <img src="docs/assets/heute.webp" alt="Heute-Ansicht mit Erholungs-Score und Tagesbriefing" width="100%">
 
+### Mein Tag: der Verlauf hinter den Zahlen
+
+Puls, Body Battery, Schritte, Schlaf und Training auf einer Zeitachse, für heute und zurückliegende Tage. Jede Kachel öffnet eine Detailansicht für den Tag, 7 Tage, 30 Tage und 1 Jahr. Solange die App offen ist, holt sie den heutigen Tag alle 5 Minuten (einstellbar), im Hintergrund alle 15.
+
+<img src="docs/assets/tag.webp" alt="Mein Tag: Puls und Body Battery im Verlauf" width="100%">
+
 ### Training: jede Einheit, ohne Doppelungen
 
 Forma verknüpft Hevy-Workouts mit der passenden Garmin-Einheit: Sätze und Gewichte aus Hevy, Herzfrequenz aus Garmin. Dazu Tonnage, harte Sätze pro Muskelgruppe, Bestleistungen und e1RM-Verlauf.
@@ -46,7 +52,7 @@ Forma verknüpft Hevy-Workouts mit der passenden Garmin-Einheit: Sätze und Gewi
 
 ### Trends und Coach
 
-**Trends** von 7 Tagen bis 1 Jahr für Erholung, HRV, Ruhepuls, Schlaf, Belastung, Gewicht, VO2max und mehr. Der **Coach** beantwortet Fragen zu deinen Daten über OpenRouter, voreingestellt nur mit Mistral AI und Zero Data Retention, und erst nach ausdrücklicher Einwilligung.
+**Trends** von 7 Tagen bis 1 Jahr für Erholung, HRV, Ruhepuls, Schlaf, Belastung, Gewicht, VO2max und mehr. Der **Coach** beantwortet Fragen zu deinen Daten über OpenRouter, voreingestellt nur mit Mistral AI und Zero Data Retention, und erst nach ausdrücklicher Einwilligung. Was er kostet, steht in den Einstellungen.
 
 <table>
   <tr>
@@ -57,7 +63,7 @@ Forma verknüpft Hevy-Workouts mit der passenden Garmin-Einheit: Sätze und Gewi
 
 ### Auch auf dem Handy, hell und dunkel
 
-<img src="docs/assets/mobil.webp" alt="Mobile Ansichten: Heute, Trends, Training und Coach" width="100%">
+<img src="docs/assets/mobil.webp" alt="Mobile Ansichten: Mein Tag, Herzfrequenz, Schlaf und Coach" width="100%">
 
 <table>
   <tr>
@@ -135,7 +141,7 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel bewusst get
 | `FORMA_ALLOWED_HOSTS` | *(leer)* | Erlaubte Hostnamen, kommagetrennt |
 | `FORMA_TRUSTED_PROXIES` | *(leer)* | Adresse(n) des eigenen Reverse-Proxys (für `X-Forwarded-For`), möglichst als `/32` |
 | `FORMA_COOKIE_SECURE` | `auto` | `auto` setzt `Secure` bei HTTPS; `true` erzwingt es und aktiviert HSTS (nur hinter TLS-Proxy!) |
-| `FORMA_SYNC_INTERVAL_MINUTES` | `120` | Abstand der automatischen Synchronisation (15–1440) |
+| `FORMA_SYNC_INTERVAL_MINUTES` | `120` | Abstand der vollständigen Synchronisation (15–1440). Den heutigen Tag aktualisiert Forma dazwischen häufiger, siehe *Einstellungen → Verbindungen* |
 | `FORMA_INITIAL_BACKFILL_DAYS` | `90` | Wie weit der erste Abgleich zurückreicht (7–365) |
 | `FORMA_SESSION_IDLE_MINUTES` | `720` | Abmeldung nach Inaktivität |
 | `FORMA_SESSION_ABSOLUTE_HOURS` | `168` | Maximale Sitzungsdauer |

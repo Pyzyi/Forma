@@ -68,6 +68,20 @@ MAX_STREAM_BYTES = 512 * 1024  # one streamed answer
 STREAM_DEADLINE_S = 180.0  # wall clock for a whole streamed answer
 
 
+USAGE_FIELDS = {
+    "total": "usage",
+    "day": "usage_daily",
+    "week": "usage_weekly",
+    "month": "usage_monthly",
+    "limit": "limit",
+    "limit_remaining": "limit_remaining",
+}
+
+
+def _cost(reply: dict[str, Any]) -> float | None:
+    return num(dig(reply, "usage", "cost"), 0, 1000)
+
+
 def _json(raw: bytes) -> Any:
     try:
         return json.loads(raw)
@@ -105,6 +119,7 @@ class OpenRouterClient:
     def __init__(self, api_key: str, transport: httpx.BaseTransport | None = None) -> None:
         if not API_KEY_RE.fullmatch(api_key):
             raise IntegrationError("Der OpenRouter-API-Key hat ein ungültiges Format (sk-or-…).", auth=True)
+        self.last_cost: float | None = None  # USD of the last completion, as reported by OpenRouter
         self._http = httpx.Client(
             base_url=BASE_URL,
             headers={"authorization": f"Bearer {api_key}", "content-type": "application/json"},
@@ -122,15 +137,20 @@ class OpenRouterClient:
     def __exit__(self, *_: object) -> None:
         self.close()
 
-    def _request(self, method: str, path: str, body: dict[str, Any] | None = None) -> bytes:
-        """Non-streaming request whose response body is capped in size."""
+    def _request(self, method: str, path: str, body: dict[str, Any] | None = None, deadline_s: float = STREAM_DEADLINE_S) -> bytes:
+        """Non-streaming request whose response is capped in size and total time."""
+        end = time.monotonic() + deadline_s
         try:
-            with self._http.stream(method, path, json=body) as resp:
+            with self._http.stream(
+                method, path, json=body, timeout=httpx.Timeout(min(90.0, deadline_s), connect=min(10.0, deadline_s))
+            ) as resp:
                 if resp.status_code != 200:
                     raise _error_message(resp)  # the body is neither read nor needed
                 buf = bytearray()
                 for chunk in resp.iter_bytes():
                     buf += chunk
+                    if time.monotonic() > end:
+                        raise IntegrationError("OpenRouter antwortet zu langsam.")
                     if len(buf) > MAX_RESPONSE_BYTES:
                         raise IntegrationError("Die Antwort von OpenRouter ist unerwartet groß.")
                 return bytes(buf)
@@ -139,6 +159,14 @@ class OpenRouterClient:
 
     def validate(self) -> None:
         self._request("GET", "/key")
+
+    def usage(self) -> dict[str, Any]:
+        """Spending of this key in USD. No health data is involved."""
+        d = as_dict(as_dict(_json(self._request("GET", "/key", deadline_s=8.0))).get("data"))
+        out: dict[str, Any] = {k: num(d.get(f), 0, 1e6) for k, f in USAGE_FIELDS.items()}
+        reset = text(d.get("limit_reset"), 20)
+        out["limit_reset"] = reset if reset in ("daily", "weekly", "monthly") else None
+        return out
 
     def mistral_models(self) -> list[dict[str, Any]]:
         raw = self._request("GET", "/models")
@@ -175,6 +203,7 @@ class OpenRouterClient:
     def complete(self, model: str, messages: list[dict[str, str]], privacy: Privacy, max_tokens: int = 900) -> str:
         raw = self._request("POST", "/chat/completions", self._body(model, messages, privacy, max_tokens, False))
         data = as_dict(_json(raw))
+        self.last_cost = _cost(data)
         if data.get("error"):
             raise IntegrationError("Das Modell hat einen Fehler gemeldet.")
         content = dig(data, "choices", 0, "message", "content")
@@ -195,6 +224,7 @@ class OpenRouterClient:
                         chunk = as_dict(json.loads(data))
                     except (ValueError, RecursionError):
                         continue
+                    self.last_cost = _cost(chunk) if chunk.get("usage") else self.last_cost
                     if chunk.get("error"):
                         raise IntegrationError("Das Modell hat die Antwort abgebrochen.")
                     delta = dig(chunk, "choices", 0, "delta", "content")

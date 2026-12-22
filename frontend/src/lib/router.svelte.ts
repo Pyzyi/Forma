@@ -1,6 +1,6 @@
 // Tiny history-API router (no dependency).
 
-export const routes = ["/", "/trends", "/training", "/coach", "/settings"] as const;
+export const routes = ["/", "/day", "/metric", "/trends", "/training", "/coach", "/settings"] as const;
 export type Route = (typeof routes)[number];
 
 function normalise(path: string): Route {
@@ -19,13 +19,25 @@ class Router {
     });
   }
 
+  /** How many pages of this app lie behind in the history. */
+  private get depth(): number {
+    const d = (history.state as { depth?: unknown } | null)?.depth;
+    return typeof d === "number" ? d : 0;
+  }
+
+  /** Back to where the user came from; ``fallback`` after opening a link directly. */
+  back(fallback: string): void {
+    if (this.depth > 0) history.back();
+    else this.go(fallback, true);
+  }
+
   go(to: string, replace = false): void {
     const url = new URL(to, location.origin);
     if (url.origin !== location.origin) return; // never navigate off-site
     const route = normalise(url.pathname);
     const target = route + url.search;
-    if (replace) history.replaceState(null, "", target);
-    else history.pushState(null, "", target);
+    if (replace) history.replaceState(history.state, "", target);
+    else history.pushState({ depth: this.depth + 1 }, "", target);
     this.path = route;
     this.query = new URLSearchParams(url.search);
     window.scrollTo({ top: 0 });

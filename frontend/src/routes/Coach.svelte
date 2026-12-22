@@ -22,7 +22,6 @@
 
   let status = $state<Status | null>(null);
   let messages = $state<Msg[]>([]);
-  let input = $state("");
   let busy = $state(false);
   let controller: AbortController | null = null;
   let scroller: HTMLDivElement | undefined = $state();
@@ -55,7 +54,7 @@
   async function send(text: string) {
     const message = text.trim().slice(0, MAX_LEN);
     if (!message || busy) return;
-    input = "";
+    app.draft = "";
     resize();
     busy = true;
     messages.push({ id: `u${Date.now()}`, role: "user", content: message });
@@ -88,6 +87,7 @@
       } else {
         answer.content = e instanceof ApiError ? e.message : "Verbindung zum Coach fehlgeschlagen.";
         answer.error = true;
+        if (!app.draft) app.draft = message; // e.g. signed out meanwhile: do not lose the text
       }
     } finally {
       busy = false;
@@ -100,7 +100,7 @@
   function onKey(e: KeyboardEvent) {
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      send(input);
+      send(app.draft);
     }
   }
 
@@ -189,12 +189,12 @@
         class="composer"
         onsubmit={(e) => {
           e.preventDefault();
-          send(input);
+          send(app.draft);
         }}
       >
         <textarea
           bind:this={textarea}
-          bind:value={input}
+          bind:value={app.draft}
           oninput={resize}
           onkeydown={onKey}
           rows="1"
@@ -206,7 +206,7 @@
         {#if busy}
           <button type="button" class="send stop" title="Stoppen" aria-label="Antwort stoppen" onclick={() => controller?.abort()}><span class="stop-sq"></span></button>
         {:else}
-          <button type="submit" class="send" title="Senden" aria-label="Senden" disabled={!input.trim()}><Icon name="arrowUp" size={18} stroke={2.2} /></button>
+          <button type="submit" class="send" title="Senden" aria-label="Senden" disabled={!app.draft.trim()}><Icon name="arrowUp" size={18} stroke={2.2} /></button>
         {/if}
       </form>
       <p class="tiny faint disclaimer">Keine medizinische Beratung. Bei Beschwerden wende dich an eine Ärztin oder einen Arzt.</p>
