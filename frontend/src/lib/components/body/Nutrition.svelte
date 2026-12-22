@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorCard from "../ErrorCard.svelte";
   import { tick } from "svelte";
   import { ApiError, del, get, post } from "../../api";
   import { app } from "../../app.svelte";
@@ -111,7 +112,7 @@
 
 <input bind:this={picker} type="file" accept=".zip,.csv,application/zip,text/csv" class="sr-only" tabindex="-1" aria-label="Export-Datei von MyFitnessPal auswählen" onchange={(e) => choose(e.currentTarget.files)} />
 
-{#if error}<div class="card gap"><p class="error-text">{error}</p><button class="btn btn-sm retry" onclick={load}>Erneut versuchen</button></div>{/if}
+{#if error}<ErrorCard message={error} onretry={load} />{/if}
 {#if !data}
   {#if !error}<div class="skeleton sk"></div>{/if}
 {:else if !has}
@@ -314,7 +315,6 @@
   .gap {
     margin-top: var(--s-4);
   }
-  .retry,
   .problem {
     margin-top: 12px;
   }

@@ -74,6 +74,11 @@ export function zoneColor(zone: string | undefined | null): string {
   return zone === "high" ? "var(--c-good)" : zone === "medium" ? "var(--c-fair)" : zone === "low" ? "var(--c-poor)" : "var(--text-3)";
 }
 
+/** The same as text: readable on a light background, too. */
+export function textColor(color: string): string {
+  return color.replace(/--c-(good|fair|poor)\b/, "--$1-text");
+}
+
 export function zoneOf(score: number | null | undefined): "high" | "medium" | "low" | null {
   if (score === null || score === undefined) return null;
   return score >= 67 ? "high" : score >= 34 ? "medium" : "low";

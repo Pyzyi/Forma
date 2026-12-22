@@ -1,10 +1,10 @@
 <script lang="ts">
   import { ApiError, put } from "../api";
   import { app } from "../app.svelte";
-  import { NUTRITION_DATA, PLAN_DATA } from "../consent";
+  import { INSIGHT_DATA, NUTRITION_DATA, PLAN_DATA } from "../consent";
 
   /** Asked once: the earlier consent did not cover this data. */
-  let { what, onanswer }: { what: "plan" | "nutrition"; onanswer: (shared: boolean) => void } = $props();
+  let { what, onanswer }: { what: "plan" | "nutrition" | "insights"; onanswer: (shared: boolean) => void } = $props();
   const TEXT = {
     plan: {
       label: "Freigabe des Trainingsplans",
@@ -21,6 +21,14 @@
       data: NUTRITION_DATA,
       yes: "Der Coach kennt jetzt deine Ernährung",
       no: "Deine Ernährung bleibt privat",
+    },
+    insights: {
+      label: "Freigabe der Zusammenhänge",
+      title: "Darf der Coach deine Zusammenhänge kennen?",
+      why: "Dann kann er berücksichtigen, was bei dir zum Beispiel mit gutem Schlaf einhergeht.",
+      data: INSIGHT_DATA,
+      yes: "Der Coach kennt jetzt deine Zusammenhänge",
+      no: "Deine Zusammenhänge bleiben privat",
     },
   };
   const t = $derived(TEXT[what]);

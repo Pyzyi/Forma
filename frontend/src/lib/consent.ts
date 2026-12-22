@@ -16,6 +16,10 @@ export const PLAN_DATA = "dein Trainingsplan mit Routinennamen, geplanten Übung
 export const NUTRITION_DATA =
   "deine Ernährung als Durchschnitt der letzten 7 und 28 Tage: Kalorien, Abstand zum Verbrauch, Eiweiß, Kohlenhydrate, Fett, Eiweiß pro Kilogramm und der errechnete Kalorienbedarf, keine einzelnen Tage oder Mahlzeiten";
 
+/** Sent only with its own permission (`ai_share_insights`). */
+export const INSIGHT_DATA =
+  "gefundene Zusammenhänge aus den letzten 12 Monaten als fertige Sätze mit Durchschnittswerten (zu Schlaf, HRV, Ruhepuls, Stress, Schritten, Training und Kraft, zur Ernährung nur, wenn sie ebenfalls freigegeben ist)";
+
 export const NOT_SHARED =
   "Nicht übermittelt werden dein Name, Geburtsdatum, Geräte- oder Konto-Kennungen und GPS-Daten, ebenso wenig Blutwerte, Umfänge und Blutdruck; einzelne Befundzeilen oder Bildausschnitte gehen nur an die KI, wenn du sie selbst auswählst und abschickst. " +
   "Selbst vergebene Übungs- und Routinennamen aus Hevy gehen unverändert mit; Notizen aus Routinen speichert Forma gar nicht erst.";

@@ -35,6 +35,12 @@
     "privacy.ai_consent_withdrawn": "KI-Einwilligung widerrufen",
     "privacy.ai_plan_shared": "Trainingsplan für den KI-Coach freigegeben",
     "privacy.ai_plan_withheld": "Trainingsplan nicht an den KI-Coach",
+    "privacy.ai_nutrition_shared": "Ernährung für den KI-Coach freigegeben",
+    "privacy.ai_nutrition_withheld": "Ernährung nicht an den KI-Coach",
+    "privacy.ai_insights_shared": "Zusammenhänge für den KI-Coach freigegeben",
+    "privacy.ai_insights_withheld": "Zusammenhänge nicht an den KI-Coach",
+    "nutrition.imported": "Ernährungsdaten importiert",
+    "nutrition.deleted": "Ernährungsimport gelöscht",
     "plan.updated": "Trainingsplan gespeichert",
     "plan.deleted": "Trainingsplan gelöscht",
     "body.saved": "Körpermessung gespeichert",
@@ -110,7 +116,7 @@
   <div class="frow">
     <div>
       <p class="small strong">Gesundheitsdaten automatisch löschen nach</p>
-      <p class="tiny faint">Ältere Tageswerte, Aktivitäten, Messungen und Coach-Nachrichten werden bei jeder Synchronisation entfernt (Speicherbegrenzung, Art. 5 DSGVO). Selbst eingetragene Messungen und Laborbefunde bleiben, bis du sie löschst.</p>
+      <p class="tiny faint">Ältere Tageswerte, Aktivitäten, Messungen und Coach-Nachrichten werden bei jeder Synchronisation entfernt (Speicherbegrenzung, Art. 5 DSGVO). Selbst eingetragene Messungen, importierte Ernährungsdaten und Laborbefunde bleiben, bis du sie löschst.</p>
     </div>
     <select class="select narrow" aria-label="Aufbewahrungsfrist" value={settings.retention_days} onchange={(e) => setRetention(Number(e.currentTarget.value))}>
       {#each RETENTION as r (r.value)}<option value={r.value}>{r.label}</option>{/each}
@@ -132,7 +138,7 @@
     <span class="ico warn"><Icon name="database" size={18} /></span>
     <div class="grow">
       <p class="small strong">Gesundheitsdaten löschen</p>
-      <p class="tiny faint">Entfernt alle Messwerte, Laborbefunde, Trainings, den Coach-Verlauf und gesundheitsbezogene Profilangaben. Konto, Verbindungen und Präferenzen bleiben erhalten.</p>
+      <p class="tiny faint">Entfernt alle Messwerte, importierte Ernährungsdaten, Laborbefunde, Trainings, den Coach-Verlauf und gesundheitsbezogene Profilangaben. Konto, Verbindungen und Präferenzen bleiben erhalten.</p>
     </div>
     <button class="btn btn-sm btn-danger" onclick={() => (eraseHealthOpen = true)}>Löschen</button>
   </div>
@@ -157,7 +163,7 @@
       {#each visible ?? [] as e, i (i)}
         <li>
           <span class="small">{label(e.event)}</span>
-          {#if e.detail}<span class="tiny faint detail">{e.detail}</span>{/if}
+          {#if e.detail && !/^(settings|profile)\./.test(e.event)}<span class="tiny faint detail">{e.detail}</span>{/if}
           <time class="tiny faint num" datetime={new Date(e.ts * 1000).toISOString()}>{new Date(e.ts * 1000).toLocaleString("de-DE", { dateStyle: "short", timeStyle: "short" })}</time>
         </li>
       {/each}
@@ -173,7 +179,7 @@
 </PasswordPrompt>
 
 <PasswordPrompt bind:open={eraseHealthOpen} title="Gesundheitsdaten löschen?" action="Endgültig löschen" danger confirmWord="LÖSCHEN" onconfirm={eraseHealth}>
-  Alle Messwerte (auch selbst eingetragene), Laborbefunde samt PDFs, Trainings, Routinen, der Trainingsplan, der Coach-Verlauf sowie gesundheitsbezogene Profilangaben (Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Zielgewicht, Einschränkungen) werden dauerhaft gelöscht. Konto, Verbindungen und Präferenzen bleiben. Bei der nächsten Synchronisation lädt Forma die Garmin-Daten der letzten Wochen (Erstabgleich-Zeitraum) und alle Hevy-Workouts erneut. Selbst Eingetragenes und Laborbefunde lassen sich nicht wiederherstellen.
+  Alle Messwerte (auch selbst eingetragene), importierte Ernährungsdaten, Laborbefunde samt PDFs, Trainings, Routinen, der Trainingsplan, der Coach-Verlauf sowie gesundheitsbezogene Profilangaben (Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Zielgewicht, Einschränkungen) werden dauerhaft gelöscht. Konto, Verbindungen und Präferenzen bleiben. Bei der nächsten Synchronisation lädt Forma die Garmin-Daten der letzten Wochen (Erstabgleich-Zeitraum) und alle Hevy-Workouts erneut. Selbst Eingetragenes, importierte Ernährungsdaten und Laborbefunde lassen sich nicht wiederherstellen.
 </PasswordPrompt>
 
 <PasswordPrompt bind:open={eraseAllOpen} title="Instanz zurücksetzen?" action="Alles löschen" danger confirmWord="LÖSCHEN" onconfirm={eraseAll}>
@@ -226,10 +232,10 @@
     color: var(--text-2);
   }
   .ico.warn {
-    color: var(--c-fair);
+    color: var(--fair-text);
   }
   .ico.bad {
-    color: var(--c-poor);
+    color: var(--poor-text);
   }
   .grow {
     flex: 1;
@@ -271,6 +277,12 @@
     .frow,
     .action {
       flex-wrap: wrap;
+    }
+    .action .grow {
+      flex: 1 1 calc(100% - 60px);
+    }
+    .action .btn {
+      width: 100%;
     }
     .narrow {
       width: 100%;

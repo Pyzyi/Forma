@@ -31,6 +31,11 @@ def trends(ctx: Ctx, _: AuthSession, days: Annotated[int, Query(ge=7, le=365)] =
     return out | {"calories_eaten": [x["kcal"] if (x := eaten.get(d)) and x["state"] == "ok" else None for d in out["days"]]}
 
 
+@router.get("/insights")
+def insights(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+    return ctx.insights.relations()
+
+
 @router.get("/training/sessions")
 def sessions(ctx: Ctx, _: AuthSession, days: Annotated[int, Query(ge=1, le=730)] = 60) -> dict[str, Any]:
     end = date.today()

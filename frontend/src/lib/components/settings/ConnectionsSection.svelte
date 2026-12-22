@@ -247,7 +247,7 @@
     background: var(--c-poor);
   }
   .err {
-    color: var(--c-fair);
+    color: var(--fair-text);
   }
   .act {
     gap: 8px;

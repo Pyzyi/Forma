@@ -1,7 +1,8 @@
 <script lang="ts">
+  import ErrorCard from "../lib/components/ErrorCard.svelte";
   import { ApiError, get, post } from "../lib/api";
   import { app } from "../lib/app.svelte";
-  import { avg, clockTime, hm, longDate, n, zoneColor } from "../lib/format";
+  import { avg, clockTime, hm, longDate, n, zoneColor, textColor } from "../lib/format";
   import { link } from "../lib/router.svelte";
   import { HRV_STATUS, LOAD_STATE, ZONE_LABEL, labelOf } from "../lib/labels";
   import { whenLabel } from "../lib/plan";
@@ -104,7 +105,7 @@
 
   {#if error && data}<p class="stale small" role="status">{error} Du siehst den letzten Stand.</p>{/if}
   {#if error && !data}
-    <div class="card"><p class="error-text">{error}</p></div>
+    <ErrorCard message={error} />
   {:else if !data}
     <div class="grid top">
       <div class="skeleton sk-hero"></div>
@@ -131,7 +132,7 @@
         <Ring value={rec?.score ?? null} color={recColor} size={176} stroke={15}>
           <div class="ring-text">
             <span class="display num">{rec ? rec.score : "–"}</span>
-            <span class="ring-sub" style:color={recColor}>{rec ? ZONE_LABEL[rec.zone] : "keine Daten"}</span>
+            <span class="ring-sub" style:color={textColor(recColor)}>{rec ? ZONE_LABEL[rec.zone] : "keine Daten"}</span>
           </div>
         </Ring>
         <div class="hero-side">
@@ -231,7 +232,7 @@
         <p class="metric num">{#if sleepH}{sleepH.h}<small>h</small> {sleepH.m}<small>min</small>{:else}–{/if}</p>
         {#if stages.length}
           <div class="stages" aria-label="Schlafphasen">{#each stages as s (s.k)}<span style:width={`${s.pct}%`} style:background={s.c} title={`${s.k} ${Math.round(s.pct)} %`}></span>{/each}</div>
-          <div class="legend">{#each stages.slice(0, 3) as s (s.k)}<span><i style:background={s.c}></i>{s.k} {Math.round(s.pct)}%</span>{/each}</div>
+          <div class="legend">{#each stages.slice(0, 3) as s (s.k)}<span><i style:background={s.c}></i>{s.k} {Math.round(s.pct)} %</span>{/each}</div>
         {/if}
         <p class="tiny faint">{sleepPct !== null ? `${Math.round(sleepPct)} % von ${n(data.sleep_goal_h, 1)} h Ziel` : "Kein Schlaf erfasst"}</p>
       </a>
@@ -268,7 +269,7 @@
 
     <div class="grid trio">
       <section class="card">
-        <div class="card-head"><span class="row"><span class="tile-ico" style:color="var(--c-load)"><Icon name="bolt" size={16} /></span><span class="title">Belastung</span></span><span class="pill" style:color={loadInfo.color}>{loadInfo.label}</span></div>
+        <div class="card-head"><span class="row"><span class="tile-ico" style:color="var(--c-load)"><Icon name="bolt" size={16} /></span><span class="title">Belastung</span></span><span class="pill" style:color={textColor(loadInfo.color)}>{loadInfo.label}</span></div>
         <div class="load-nums">
           <div><span class="metric num">{n(data.load.acute)}</span><span class="tiny faint">akut · 7 Tage</span></div>
           <div><span class="metric num dim">{n(data.load.chronic)}</span><span class="tiny faint">Ø Woche · 28 Tage</span></div>
@@ -285,7 +286,7 @@
         <div class="card-head"><span class="row"><span class="tile-ico" style:color="var(--c-activity)"><Icon name="steps" size={16} /></span><span class="title">Aktivität</span></span><a class="go stretch" href="/metric?m=steps" {@attach link} aria-label="Schritte im Detail"><Icon name="chevronRight" size={16} /></a></div>
         <div class="activity">
           <Ring value={stepPct} size={92} stroke={9} color="var(--c-activity)">
-            <span class="small num">{stepPct !== null ? `${Math.round(stepPct)}%` : "–"}</span>
+            <span class="small num">{stepPct !== null ? `${Math.round(stepPct)} %` : "–"}</span>
           </Ring>
           <div class="act-list">
             <div><span class="num strong">{n(data.steps)}</span><span class="tiny faint"> / {n(data.step_goal)} Schritte</span></div>
@@ -352,7 +353,7 @@
   }
   .stale {
     margin: 0 0 var(--s-4);
-    color: var(--c-fair);
+    color: var(--fair-text);
   }
   .top {
     grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
@@ -558,11 +559,11 @@
     margin-left: 8px;
     font-size: 12.5px;
     font-weight: 600;
-    color: var(--c-poor);
+    color: var(--poor-text);
     letter-spacing: 0;
   }
   .delta.pos {
-    color: var(--c-good);
+    color: var(--good-text);
   }
   .stages {
     display: flex;

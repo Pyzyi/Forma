@@ -1,9 +1,12 @@
 <script lang="ts">
+  import ErrorCard from "../lib/components/ErrorCard.svelte";
   import { ApiError, get } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import { avg, last, n } from "../lib/format";
   import type { Trends } from "../lib/types";
+  import { router } from "../lib/router.svelte";
   import Chart from "../lib/components/Chart.svelte";
+  import Insights from "../lib/components/Insights.svelte";
   import Segmented from "../lib/components/Segmented.svelte";
 
   type Metric = {
@@ -35,6 +38,10 @@
     { key: "body_battery", title: "Body Battery (Hoch)", unit: "", color: "var(--c-battery)", zeroBased: true },
   ];
 
+  type Tab = "history" | "insights";
+  const tab = $derived<Tab>(router.query.get("tab") === "insights" ? "insights" : "history");
+  const show = (t: Tab) => router.go(t === "insights" ? "/trends?tab=insights" : "/trends", true);
+
   let range = $state(30);
   let data = $state<Trends | null>(null);
   let error = $state<string | null>(null);
@@ -43,14 +50,16 @@
   $effect(() => {
     void app.dataVersion;
     const days = range;
+    if (tab !== "history") return;
     if (days !== shown) data = null; // a background refresh keeps the charts visible
     shown = days;
     get<Trends>(`/api/trends?days=${days}`)
       .then((d) => {
-        if (days === range) data = d;
+        if (days !== range) return;
+        data = d;
         error = null;
       })
-      .catch((e) => (error = e instanceof ApiError ? e.message : "Trends konnten nicht geladen werden."));
+      .catch((e) => days === range && (error = e instanceof ApiError ? e.message : "Trends konnten nicht geladen werden."));
   });
 
   function series(key: string): (number | null)[] {
@@ -74,9 +83,23 @@
 <div class="page">
   <header class="page-head">
     <div>
-      <p class="eyebrow">Verlauf</p>
+      <p class="eyebrow">{tab === "insights" ? "Was miteinander einhergeht" : "Verlauf"}</p>
       <h1 class="title-xl">Trends</h1>
     </div>
+    <Segmented
+      label="Ansicht"
+      bind:value={() => tab, show}
+      options={[
+        { value: "history", label: "Verlauf" },
+        { value: "insights", label: "Zusammenhänge" },
+      ]}
+    />
+  </header>
+
+  {#if tab === "insights"}
+    <Insights />
+  {:else}
+  <div class="range">
     <Segmented
       label="Zeitraum"
       bind:value={range}
@@ -87,12 +110,12 @@
         { value: 365, label: "1 J" },
       ]}
     />
-  </header>
+  </div>
 
-  {#if error}
-    <div class="card"><p class="error-text">{error}</p></div>
-  {:else if !data}
-    <div class="grid charts">{#each [0, 1, 2, 3] as i (i)}<div class="skeleton sk"></div>{/each}</div>
+  {#if error}<ErrorCard message={error} />{/if}
+  {#if !data}
+    {#if !error}
+    <div class="grid charts">{#each [0, 1, 2, 3] as i (i)}<div class="skeleton sk"></div>{/each}</div>{/if}
   {:else if !visible.length}
     <div class="card empty"><p class="muted">Für diesen Zeitraum liegen noch keine Daten vor.</p></div>
   {:else}
@@ -132,9 +155,13 @@
       <p class="tiny faint hint">Keine Daten im Zeitraum: {hidden.map((m) => m.title).join(", ")}.</p>
     {/if}
   {/if}
+  {/if}
 </div>
 
 <style>
+  .range {
+    margin-bottom: var(--s-4);
+  }
   .charts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
@@ -183,10 +210,10 @@
     white-space: nowrap;
   }
   .trend.good {
-    color: var(--c-good);
+    color: var(--good-text);
   }
   .trend.bad {
-    color: var(--c-fair);
+    color: var(--fair-text);
   }
   .empty {
     padding: 48px;
@@ -198,6 +225,12 @@
   @media (max-width: 960px) {
     .charts {
       grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 480px) {
+    .page-head {
+      flex-direction: column;
+      align-items: flex-start;
     }
   }
 </style>

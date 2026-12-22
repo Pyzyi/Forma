@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorCard from "../lib/components/ErrorCard.svelte";
   import { ApiError, get } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import { router } from "../lib/router.svelte";
@@ -42,7 +43,7 @@
 <div class="page">
   <header class="page-head">
     <div>
-      <p class="eyebrow">Maße, Ernährung und Blutwerte</p>
+      <p class="eyebrow">Umfänge, Ernährung und Blutwerte</p>
       <h1 class="title-xl">Körper</h1>
     </div>
     <Segmented
@@ -57,7 +58,7 @@
     />
   </header>
 
-  {#if error}<div class="card error"><p class="error-text">{error}</p></div>{/if}
+  {#if error}<ErrorCard message={error} />{/if}
   {#if tab === "nutrition"}
     <Nutrition />
   {:else if !body || !labs}
@@ -72,9 +73,6 @@
 </div>
 
 <style>
-  .error {
-    margin-bottom: var(--s-4);
-  }
   .sk {
     height: 420px;
   }

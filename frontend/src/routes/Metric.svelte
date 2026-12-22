@@ -1,7 +1,8 @@
 <script lang="ts">
+  import ErrorCard from "../lib/components/ErrorCard.svelte";
   import { ApiError, get } from "../lib/api";
   import { app } from "../lib/app.svelte";
-  import { avg, clockTime, dayParam, duration, hm, longDate, n, zoneColor } from "../lib/format";
+  import { avg, clockTime, dayParam, duration, hm, longDate, n, zoneColor, textColor } from "../lib/format";
   import { HRV_STATUS, ZONE_LABEL, labelOf } from "../lib/labels";
   import { router } from "../lib/router.svelte";
   import type { DayView, Trends } from "../lib/types";
@@ -123,7 +124,7 @@
   </div>
 
   {#if error && (range ? trends?.range !== range : data?.date !== day)}
-    <div class="card"><p class="error-text">{error}</p></div>
+    <ErrorCard message={error} />
   {:else if range}
     {#if trends?.range !== range}
       <div class="skeleton sk"></div>
@@ -223,7 +224,7 @@
     {:else}
       <section class="card">
         {#if data.recovery}
-          <p class="big num">{data.recovery.score}<small>/ 100</small> <span class="zone" style:color={zoneColor(data.recovery.zone)}>{ZONE_LABEL[data.recovery.zone]}</span></p>
+          <p class="big num">{data.recovery.score}<small>/ 100</small> <span class="zone" style:color={textColor(zoneColor(data.recovery.zone))}>{ZONE_LABEL[data.recovery.zone]}</span></p>
           <ul class="zones comps">
             {#each ["hrv", "rhr", "sleep"] as const as c (c)}
               {const v = $derived(data.recovery.components[c])}

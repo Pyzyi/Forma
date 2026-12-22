@@ -63,14 +63,14 @@
     {#if confirmWord}
       <div class="field">
         <label for="pp-word">Zur Bestätigung „{confirmWord}“ eingeben</label>
-        <input id="pp-word" class="input" autocomplete="off" spellcheck="false" bind:value={word} />
+        <input id="pp-word" data-focus class="input" autocomplete="off" spellcheck="false" bind:value={word} />
       </div>
     {/if}
     <div class="field">
       <label for="pp-pw">Passwort</label>
-      <input id="pp-pw" class="input" type="password" autocomplete="current-password" bind:value={password} maxlength="256" />
+      <input id="pp-pw" data-focus={confirmWord ? undefined : ""} class="input" type="password" autocomplete="current-password" bind:value={password} maxlength="256" />
     </div>
-    {#if error}<p class="error-text">{error}</p>{/if}
+    {#if error}<p class="error-text" role="alert">{error}</p>{/if}
   </form>
   {#snippet footer()}
     <button type="button" class="btn" onclick={() => (open = false)}>Abbrechen</button>

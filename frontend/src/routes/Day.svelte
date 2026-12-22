@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorCard from "../lib/components/ErrorCard.svelte";
   import { ApiError, get } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import { addDays, clockTime, dayParam, longDate, n } from "../lib/format";
@@ -37,7 +38,7 @@
   <DayNav {day} />
 
   {#if error && data?.date !== day}
-    <div class="card"><p class="error-text">{error}</p></div>
+    <ErrorCard message={error} />
   {:else if !data || data.date !== day}
     {#each [0, 1, 2] as i (i)}<div class="skeleton sk"></div>{/each}
   {:else}

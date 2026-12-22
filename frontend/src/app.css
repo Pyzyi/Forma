@@ -54,10 +54,17 @@
   --shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset, 0 20px 40px -24px rgba(0, 0, 0, 0.8);
   --grid: rgba(255, 255, 255, 0.06);
   --warn-text: #ff9f0a;
+  /* status colours as text; the bright ones are for charts and icons */
+  --good-text: #30d158;
+  --fair-text: #ffd60a;
+  --poor-text: #ff453a;
   color-scheme: dark;
 }
 
 [data-theme="light"] {
+  --good-text: #1a7431;
+  --fair-text: #7a5a00;
+  --poor-text: #c4160b;
   --bg: #f5f5f7;
   --bg-elev: #ececef;
   --card: #ffffff;
@@ -236,7 +243,7 @@ p {
   background: color-mix(in srgb, var(--inverse) 88%, var(--bg));
 }
 .btn-danger {
-  color: var(--c-poor);
+  color: var(--poor-text);
   border-color: color-mix(in srgb, var(--c-poor) 35%, transparent);
   background: color-mix(in srgb, var(--c-poor) 8%, transparent);
 }
@@ -336,7 +343,7 @@ p {
 }
 .error-text {
   font-size: 13px;
-  color: var(--c-poor);
+  color: var(--poor-text);
 }
 .form-grid {
   display: grid;
@@ -385,8 +392,8 @@ p {
   gap: 8px;
 }
 .chip {
-  height: 34px;
-  padding: 0 14px;
+  min-height: 34px;
+  padding: 7px 14px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: transparent;

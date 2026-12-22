@@ -58,6 +58,15 @@ def _training_days(days: int = 400) -> list[tuple[date, str]]:
     return out
 
 
+def _slept(d: date) -> float:
+    """Hours of sleep in the night before ``d``; stress and strength depend on it a little."""
+    return 7.2 + _rng("slept", d).gauss(0, 0.67)
+
+
+def _session_load(d: date) -> float:
+    return round(_rng("load", d).uniform(45, 105), 1)
+
+
 def _workout_start(d: date) -> int:
     return int(datetime(d.year, d.month, d.day, 17, 30).timestamp())
 
@@ -87,9 +96,11 @@ class FakeGarminSession:
         r = _rng("day", day)
         n = (date.today() - d).days
         trend = math.sin(n / 9)
-        hrv = int(62 + 8 * trend + r.gauss(0, 5))
+        before = d - timedelta(days=1)
+        strain = (_session_load(before) - 75) * 0.18 if before.weekday() in (0, 2, 4, 5) else 0
+        hrv = int(62 + 8 * trend + r.gauss(0, 5) - strain + 4 * (_slept(before) - 7.2))
         rhr = int(50 - 2 * trend + r.gauss(0, 1.5))
-        sleep_s = int(7.2 * 3600 + r.gauss(0, 2400))
+        sleep_s = int(_slept(d) * 3600)
         deep = int(sleep_s * r.uniform(0.15, 0.22))
         rem = int(sleep_s * r.uniform(0.18, 0.25))
         payload: dict[str, Any] = {
@@ -105,12 +116,12 @@ class FakeGarminSession:
             "resting_hr": rhr,
             "min_hr": rhr - 4,
             "max_hr": int(150 + r.gauss(0, 15)),
-            "stress_avg": max(5, min(80, int(28 - 5 * trend + r.gauss(0, 6)))),
+            "stress_avg": max(5, min(80, int(28 - 5 * trend + r.gauss(0, 5) - 4 * (_slept(d) - 7.2)))),
             "body_battery_high": max(30, min(100, int(84 + 8 * trend + r.gauss(0, 6)))),
             "body_battery_low": max(5, min(60, int(22 + r.gauss(0, 6)))),
             "stress_rest_s": int(28_000 + r.gauss(0, 3000)),
             "stress_low_s": int(17_000 + r.gauss(0, 2000)),
-            "stress_medium_s": int(6_500 + r.gauss(0, 1500)),
+            "stress_medium_s": int(6_500 - 1_600 * (_slept(d) - 7.2) + r.gauss(0, 1500)),
             "stress_high_s": int(1_900 + r.gauss(0, 500)),
             "body_battery_latest": max(5, min(100, int(64 + r.gauss(0, 10)))),
             "intensity_min_moderate": max(0, int(r.gauss(25, 12))),
@@ -245,7 +256,7 @@ class FakeGarminSession:
                             "calories": int(r.uniform(320, 480)),
                             "avg_hr": int(r.uniform(108, 124)),
                             "max_hr": int(r.uniform(150, 168)),
-                            "training_load": round(r.uniform(55, 95), 1),
+                            "training_load": _session_load(d),
                             "aerobic_te": round(r.uniform(1.8, 2.8), 1),
                             "anaerobic_te": round(r.uniform(1.0, 2.4), 1),
                             "end_ts": st + 3900,
@@ -347,7 +358,14 @@ class FakeHevyClient:
             top = round((base * (0.85 + min(weeks, 40) * 0.004)) / 2.5) * 2.5
             sets = [{"type": "warmup", "weight_kg": round(top * 0.6 / 2.5) * 2.5, "reps": reps}]
             for _ in range(3):
-                sets.append({"type": "normal", "weight_kg": top, "reps": max(3, reps + r.randint(-2, 1)), "rpe": round(r.uniform(7, 9), 1)})
+                sets.append(
+                    {
+                        "type": "normal",
+                        "weight_kg": top,
+                        "reps": max(3, reps + r.randint(-2, 1) + round(0.7 * (_slept(d) - 7.2))),
+                        "rpe": round(r.uniform(7, 9), 1),
+                    }
+                )
             exercises.append({"title": title, "template_id": tid, "sets": sets})
         return (
             f"hevy:demo-{d.isoformat()}",

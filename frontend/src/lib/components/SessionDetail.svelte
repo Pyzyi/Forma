@@ -46,10 +46,10 @@
       {#if detail.tonnage_kg !== undefined}<div><span class="eyebrow">Volumen</span><span class="kv num">{n(detail.tonnage_kg)} kg</span></div>{/if}
       {#if detail.work_sets !== undefined}<div><span class="eyebrow">Arbeitssätze</span><span class="kv num">{detail.work_sets}</span></div>{/if}
       {#if detail.distance_m}<div><span class="eyebrow">Distanz</span><span class="kv num">{km(detail.distance_m)}</span></div>{/if}
-      {#if detail.avg_speed_mps && detail.activity_type?.includes("run")}<div><span class="eyebrow">Pace</span><span class="kv num">{pace(detail.avg_speed_mps)}</span></div>{/if}
+      {#if detail.avg_speed_mps && detail.activity_type?.includes("run")}<div><span class="eyebrow">Tempo</span><span class="kv num">{pace(detail.avg_speed_mps)}</span></div>{/if}
       <div><span class="eyebrow">Ø / Max HF</span><span class="kv num">{detail.avg_hr ?? "–"} / {detail.max_hr ?? "–"}</span></div>
       <div><span class="eyebrow">Kalorien</span><span class="kv num">{n(detail.calories)}</span></div>
-      <div><span class="eyebrow">Training Load</span><span class="kv num">{n(detail.training_load)}</span></div>
+      <div><span class="eyebrow">Belastung</span><span class="kv num">{n(detail.training_load)}</span></div>
       {#if detail.aerobic_te}<div><span class="eyebrow">Trainingseffekt</span><span class="kv num">{n(detail.aerobic_te, 1)} / {n(detail.anaerobic_te, 1)}</span></div>{/if}
     </div>
 

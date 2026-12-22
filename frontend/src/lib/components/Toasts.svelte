@@ -40,10 +40,10 @@
     animation: fade-up 0.3s var(--ease);
   }
   .success :global(svg) {
-    color: var(--c-good);
+    color: var(--good-text);
   }
   .error :global(svg) {
-    color: var(--c-poor);
+    color: var(--poor-text);
   }
   @media (max-width: 860px) {
     .toasts {

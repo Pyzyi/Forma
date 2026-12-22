@@ -35,6 +35,7 @@ DEFAULTS: dict[str, Any] = {
     # Sending the training plan came later and needs its own yes; None: never asked.
     "ai_share_plan": None,
     "ai_share_nutrition": None,
+    "ai_share_insights": None,
     "ai_history_after": 0,  # chat messages up to this id are no longer sent along
     "retention_days": 730,
     "theme": "dark",
@@ -50,6 +51,7 @@ class SettingsUpdate(BaseModel):
     ai_consent: bool | None = None
     ai_share_plan: bool | None = None
     ai_share_nutrition: bool | None = None
+    ai_share_insights: bool | None = None
     retention_days: Annotated[int, Field(ge=0, le=3650)] | None = None
     theme: Literal["dark", "light", "system"] | None = None
     sync_minutes: Literal[5, 15, 30, 60] | None = None
@@ -88,7 +90,7 @@ def update_settings(body: SettingsUpdate, request: Request, ctx: Ctx, _: AuthSes
             changes["ai_consent_at"] = int(datetime.now(UTC).timestamp()) if changes["ai_consent"] else None
             ctx.store.audit("privacy.ai_consent_" + ("given" if changes["ai_consent"] else "withdrawn"))
         withdrawn = False
-        for what in ("plan", "nutrition"):
+        for what in ("plan", "nutrition", "insights"):
             field = f"ai_share_{what}"
             if field not in changes or changes[field] == current[field]:
                 continue

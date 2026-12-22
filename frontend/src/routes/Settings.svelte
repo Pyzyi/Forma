@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ErrorCard from "../lib/components/ErrorCard.svelte";
+  import { router } from "../lib/router.svelte";
   import { ApiError, get, put } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import type { Settings } from "../lib/types";
@@ -20,20 +22,28 @@
     { id: "appearance", label: "Darstellung", icon: "palette" },
   ];
 
-  const initial = new URLSearchParams(location.search).get("tab");
-  let tab = $state<Tab>(TABS.some((t) => t.id === initial) ? (initial as Tab) : "profile");
+  const tab = $derived<Tab>(TABS.find((t) => t.id === router.query.get("tab"))?.id ?? "profile");
+  let error = $state<string | null>(null);
+  let tabs = $state<HTMLElement | null>(null);
+  // On a phone the row scrolls: keep the chosen one in view.
+  $effect(() => {
+    void tab;
+    const on = tabs?.querySelector<HTMLElement>("[aria-current=page]");
+    if (tabs && on && tabs.scrollWidth > tabs.clientWidth) tabs.scrollLeft = on.offsetLeft - tabs.offsetLeft - (tabs.clientWidth - on.offsetWidth) / 2;
+  });
   let settings = $state<Settings | null>(null);
 
-  $effect(() => {
+  function load() {
+    error = null;
     get<Settings>("/api/settings").then(
       (s) => (settings = s),
-      (e) => app.toast(e instanceof ApiError ? e.message : "Einstellungen konnten nicht geladen werden.", "error"),
+      (e) => (error = e instanceof ApiError ? e.message : "Die Einstellungen konnten nicht geladen werden."),
     );
-  });
+  }
+  $effect(load);
 
   function select(id: Tab) {
-    tab = id;
-    history.replaceState(history.state, "", id === "profile" ? "/settings" : `/settings?tab=${id}`);
+    router.go(id === "profile" ? "/settings" : `/settings?tab=${id}`, true);
   }
 
   let theme = $state(app.theme);
@@ -55,6 +65,10 @@
   }
 </script>
 
+{#snippet signout()}
+  <button class="btn btn-block signout" type="button" onclick={() => app.logout()}><Icon name="logout" size={17} /> Abmelden</button>
+{/snippet}
+
 <div class="page">
   <header class="page-head">
     <div>
@@ -64,7 +78,7 @@
   </header>
 
   <div class="layout">
-    <nav class="tabs" aria-label="Bereiche">
+    <nav bind:this={tabs} class="tabs" aria-label="Bereiche">
       {#each TABS as t (t.id)}
         <button class={["tab", { active: tab === t.id }]} aria-current={tab === t.id ? "page" : undefined} onclick={() => select(t.id)}>
           <Icon name={t.icon} size={17} />
@@ -97,12 +111,13 @@
           </section>
         {/if}
       {:else if !settings}
-        <div class="skeleton sk"></div>
+        {#if error}<ErrorCard message={error} onretry={load} />{:else}<div class="skeleton sk"></div>{/if}
+        {#if tab === "security"}{@render signout()}{/if}
       {:else if tab === "ai"}
         <AiSection bind:settings />
       {:else if tab === "security"}
         <SecuritySection />
-        <button class="btn btn-block signout" type="button" onclick={() => app.logout()}><Icon name="logout" size={17} /> Abmelden</button>
+        {@render signout()}
       {:else if tab === "privacy"}
         <PrivacySection bind:settings />
       {:else if tab === "appearance"}

@@ -71,9 +71,13 @@ Gegessene Kalorien kommen automatisch über Garmin, wenn dort MyFitnessPal verbu
   </tr>
 </table>
 
-### Trends und Coach
+### Trends, Zusammenhänge und Coach
 
-**Trends** von 7 Tagen bis 1 Jahr für Erholung, HRV, Ruhepuls, Schlaf, Belastung, Gewicht, VO2max und mehr. Der **Coach** beantwortet Fragen zu deinen Daten über OpenRouter, voreingestellt nur mit Mistral AI und Zero Data Retention, und erst nach ausdrücklicher Einwilligung. Was er kostet, steht in den Einstellungen.
+**Trends** von 7 Tagen bis 1 Jahr für Erholung, HRV, Ruhepuls, Schlaf, Belastung, Gewicht, VO2max und mehr. **Zusammenhänge** zeigt, was bei dir miteinander einhergeht, zum Beispiel Schlaf und Stress oder Training und HRV. Forma prüft dafür 15 feste Fragen, rechnet Trends und Wochenrhythmus heraus und zeigt nur, was sich deutlich vom Zufall abhebt. Ein Zusammenhang ist dabei keine Ursache, und das steht auch dran.
+
+<img src="docs/assets/zusammenhaenge.webp" alt="Zusammenhänge zwischen Schlaf, Kraft, Stress und HRV" width="100%">
+
+Der **Coach** beantwortet Fragen zu deinen Daten über OpenRouter, voreingestellt nur mit Mistral AI und Zero Data Retention, und erst nach ausdrücklicher Einwilligung. Was er kostet, steht in den Einstellungen.
 
 <table>
   <tr>
@@ -178,7 +182,7 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel bewusst get
 
 - **Verschlüsselung at rest**: Zugangsdaten *und* Gesundheitsdaten sind feldweise mit AES-256-GCM verschlüsselt (getrennte Schlüssel pro Zweck, gebunden an den Datensatz).
 - **Ein Konto, kein Fremdzugriff**: Argon2id-Passwörter, gehashte Sitzungs-Tokens, CSRF-Schutz, Login-Bremse und Host-Validierung. Dazu eine strikte Content Security Policy ohne Inline-Skripte und keine Drittanbieter-Ressourcen (Schrift und Diagramme sind selbst gehostet).
-- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Trainingsbelastung und Bestwerte, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO; Trainingsplan und Ernährung (nur Durchschnitte) jeweils nur mit eigener Freigabe. Blutwerte, Umfänge und Blutdruck gehen nicht an den Coach; einzelne Zeilen eines Befunds, die Forma nicht zuordnen kann, gehen nur an die KI, wenn du sie auswählst und abschickst. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird immer mit `data_collection: deny` aufgerufen; `zdr` und `only: ["mistral"]` sind voreingestellt und nur mit erneuter Einwilligung abschaltbar.
+- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Trainingsbelastung und Bestwerte, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO; Trainingsplan, Ernährung (nur Durchschnitte) und Zusammenhänge jeweils nur mit eigener Freigabe. Blutwerte, Umfänge und Blutdruck gehen nicht an den Coach; einzelne Zeilen eines Befunds, die Forma nicht zuordnen kann, gehen nur an die KI, wenn du sie auswählst und abschickst. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird immer mit `data_collection: deny` aufgerufen; `zdr` und `only: ["mistral"]` sind voreingestellt und nur mit erneuter Einwilligung abschaltbar.
 - **Betroffenenrechte eingebaut**: Datenexport (JSON), Löschung der Gesundheitsdaten oder des gesamten Kontos (inkl. Schlüsselrotation), einstellbare Aufbewahrungsfrist und ein Audit-Log.
 - **Gehärteter Container**: kein Root, schreibgeschütztes Dateisystem, keine Capabilities, Speicher- und CPU-Limits, hash-verifizierte Abhängigkeiten.
 
@@ -212,7 +216,7 @@ backend/app/
   core/          Krypto, Authentifizierung, HTTP-Sicherheit, Rate-Limits
   db/            SQLite-Zugriff (WAL, secure_delete), verschlüsselter Store
   integrations/  Garmin, Hevy, OpenRouter (+ Fakes für Demo und Tests)
-  services/      Sync, Profil-Herkunft, Analytik, Körper, Ernährung, Laborbefunde, Coach (Datenminimierung)
+  services/      Sync, Profil-Herkunft, Analytik, Körper, Ernährung, Laborbefunde, Zusammenhänge, Coach (Datenminimierung)
   api/           FastAPI-Routen
 frontend/src/
   lib/           API-Client, Router, Design-System, Diagramme

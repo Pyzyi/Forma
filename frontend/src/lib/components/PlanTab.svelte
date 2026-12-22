@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorCard from "./ErrorCard.svelte";
   import { tick } from "svelte";
   import { ApiError, del, get, put } from "../api";
   import { app } from "../app.svelte";
@@ -92,7 +93,7 @@
 {/snippet}
 
 {#if error && !data}
-  <div class="card"><p class="error-text">{error}</p></div>
+  <ErrorCard message={error} />
 {:else if !data}
   <div class="skeleton sk"></div>
 {:else if !data.routines.length}

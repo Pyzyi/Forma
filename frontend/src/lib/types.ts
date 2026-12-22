@@ -262,6 +262,7 @@ export interface Settings {
   /** Null: never asked (consent from before there was a training plan). */
   ai_share_plan: boolean | null;
   ai_share_nutrition: boolean | null;
+  ai_share_insights: boolean | null;
   retention_days: number;
   theme: "dark" | "light" | "system";
   sync_minutes: 5 | 15 | 30 | 60;
@@ -318,6 +319,25 @@ export type NutritionDay = Record<Nutrients, number | null> & {
   state: "ok" | "partial" | "excessive" | "open";
   meals: ({ name: string } & Partial<Record<Nutrients, number>>)[];
 };
+type InsightSide = { label: string; value: number; shown: string };
+export type Insight = {
+  key: string;
+  title: string;
+  result: string;
+  text: string;
+  high: InsightSide;
+  low: InsightSide;
+  grade: "stark" | "mittel" | "schwach";
+  r: number;
+  days: number;
+  nutrition: boolean;
+};
+export type InsightData = {
+  found: Insight[];
+  none: { key: string; title: string; days: number }[];
+  waiting: { key: string; title: string; days: number; needed: number }[];
+};
+
 export type NutritionData = {
   has_data: boolean;
   days: string[];

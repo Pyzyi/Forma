@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorCard from "../lib/components/ErrorCard.svelte";
   import { ApiError, get } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import { duration, n, shortDate } from "../lib/format";
@@ -106,7 +107,7 @@
   </header>
 
   {#if error && tab !== "plan"}
-    <div class="card"><p class="error-text">{error}</p></div>
+    <ErrorCard message={error} />
   {/if}
 
   {#if tab === "sessions"}
@@ -222,7 +223,7 @@
             <p class="eyebrow ex-title" {title}>{title}</p>
             <p class="num ex-val">{n(latest, 1)}<small>kg</small></p>
             {#if first && latest && hist.length > 1}
-              <p class={["tiny", { up: latest >= first, down: latest < first }]}>{latest >= first ? "+" : "−"}{n(Math.abs(latest - first), 1)} kg seit {shortDate(hist[0].date)}</p>
+              <p class={["tiny", { up: latest > first, down: latest < first }]}>{latest > first ? "+" : latest < first ? "−" : "±"}{n(Math.abs(latest - first), 1)} kg seit {shortDate(hist[0].date)}</p>
             {/if}
             <Sparkline values={hist.map((h) => h.e1rm)} color="var(--c-activity)" height={48} />
           </section>
@@ -393,10 +394,10 @@
     color: var(--text-3);
   }
   .up {
-    color: var(--c-good);
+    color: var(--good-text);
   }
   .down {
-    color: var(--c-fair);
+    color: var(--fair-text);
   }
   @media (max-width: 1100px) {
     .kpis,

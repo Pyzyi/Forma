@@ -151,7 +151,7 @@
   }
   .cur {
     margin-left: 6px;
-    color: var(--c-good);
+    color: var(--good-text);
   }
   .foot {
     padding-top: 12px;

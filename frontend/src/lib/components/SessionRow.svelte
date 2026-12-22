@@ -39,7 +39,7 @@
       <span class="stat"><span class="v num">{km(s.distance_m)}</span><span class="k">Distanz</span></span>
     {/if}
     <span class="stat hide-sm"><span class="v num">{s.avg_hr ? `${s.avg_hr}` : "–"}</span><span class="k">Ø HF</span></span>
-    <span class="stat hide-sm"><span class="v num">{s.training_load ? n(s.training_load) : "–"}</span><span class="k">Load</span></span>
+    <span class="stat hide-sm"><span class="v num">{s.training_load ? n(s.training_load) : "–"}</span><span class="k">Belastung</span></span>
   </span>
   <span class="chev"><Icon name="chevronRight" size={16} /></span>
 </button>

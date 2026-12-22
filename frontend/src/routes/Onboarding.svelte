@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { ApiError, get, post, put } from "../lib/api";
   import { app } from "../lib/app.svelte";
-  import { NOT_SHARED, NUTRITION_DATA, PLAN_DATA, SHARED_DATA, recipients } from "../lib/consent";
+  import { INSIGHT_DATA, NOT_SHARED, NUTRITION_DATA, PLAN_DATA, SHARED_DATA, recipients } from "../lib/consent";
   import { n } from "../lib/format";
   import { EQUIPMENT, FIELD_LABELS, GOALS, LEVELS, SEX, SPORTS, TONES } from "../lib/labels";
   import type { AiModel, Connections, ProfileView } from "../lib/types";
@@ -76,6 +76,10 @@
   let zdr = $state(true);
   let onlyMistral = $state(true);
   let consent = $state(false);
+  let consented = $state(false);
+  $effect(() => {
+    if (step === "done") get<{ ai_consent: boolean }>("/api/settings").then((s) => (consented = s.ai_consent), () => {});
+  });
   let aiConnected = $state(false);
 
   onMount(async () => {
@@ -197,7 +201,7 @@
     run(async () => {
       if (aiConnected) {
         if (!consent) throw new ApiError(400, "Ohne Einwilligung kann der Coach keine Daten auswerten.");
-        await put("/api/settings", { ai_model: model || undefined, ai_zdr: zdr, ai_only_mistral: onlyMistral, ai_consent: true, ai_share_plan: true, ai_share_nutrition: true });
+        await put("/api/settings", { ai_model: model || undefined, ai_zdr: zdr, ai_only_mistral: onlyMistral, ai_consent: true, ai_share_plan: true, ai_share_nutrition: true, ai_share_insights: true });
       }
       next();
     });
@@ -459,7 +463,7 @@
               <div class="field">
                 <label for="model">Modell</label>
                 <select id="model" class="select" bind:value={model}>
-                  {#each models as m (m.id)}<option value={m.id}>{m.name.replace(/^Mistral:\s*/, "")} · ${m.price_in}/${m.price_out} pro 1M Tokens</option>{/each}
+                  {#each models as m (m.id)}<option value={m.id}>{m.name.replace(/^Mistral:\s*/, "")} · {n(m.price_in, 2)} $ / {n(m.price_out, 2)} $ pro 1 Mio. Tokens</option>{/each}
                 </select>
               </div>
             {/if}
@@ -470,7 +474,7 @@
             </div>
             <label class="consent">
               <input type="checkbox" bind:checked={consent} />
-              <span class="small">Ich willige ausdrücklich ein, dass folgende Daten zur Erstellung von Empfehlungen an {recipients(onlyMistral, zdr)} übermittelt werden: {SHARED_DATA}; {PLAN_DATA}; {NUTRITION_DATA} (Art. 9 Abs. 2 lit. a DSGVO). Die Einwilligung kann ich jederzeit in den Einstellungen widerrufen.</span>
+              <span class="small">Ich willige ausdrücklich ein, dass folgende Daten zur Erstellung von Empfehlungen an {recipients(onlyMistral, zdr)} übermittelt werden: {SHARED_DATA}; {PLAN_DATA}; {NUTRITION_DATA}; {INSIGHT_DATA} (Art. 9 Abs. 2 lit. a DSGVO). Die Einwilligung kann ich jederzeit in den Einstellungen widerrufen.</span>
             </label>
             <p class="hint">{NOT_SHARED} Die Einwilligung ist freiwillig; ohne sie funktioniert alles außer dem Coach.</p>
             <div><SharedData /></div>
@@ -478,11 +482,11 @@
         </div>
       {:else if step === "done"}
         <div class="summary">
-          {#each [{ label: "Garmin", ok: conns?.garmin.connected }, { label: "Hevy", ok: conns?.hevy.connected }, { label: "KI-Coach", ok: aiConnected }] as item (item.label)}
+          {#each [{ label: "Garmin", ok: conns?.garmin.connected }, { label: "Hevy", ok: conns?.hevy.connected }, { label: "KI-Coach", ok: aiConnected && consented, missing: aiConnected ? "Einwilligung fehlt" : undefined }] as item (item.label)}
             <div class="sum-row">
               <span class={["sum-ico", { ok: item.ok }]}><Icon name={item.ok ? "check" : "x"} size={14} /></span>
               <span class="grow">{item.label}</span>
-              <span class="small faint">{item.ok ? "verbunden" : "nicht verbunden"}</span>
+              <span class="small faint">{item.ok ? "verbunden" : ("missing" in item && item.missing) || "nicht verbunden"}</span>
             </div>
           {/each}
         </div>
@@ -646,7 +650,7 @@
     display: grid;
     place-items: center;
     background: color-mix(in srgb, var(--c-good) 18%, transparent);
-    color: var(--c-good);
+    color: var(--good-text);
     flex: none;
   }
   .detected .val {
@@ -726,7 +730,7 @@
     gap: 10px;
   }
   .facts :global(svg) {
-    color: var(--c-good);
+    color: var(--good-text);
     margin-top: 3px;
     flex: none;
   }
@@ -778,7 +782,7 @@
   }
   .sum-ico.ok {
     background: color-mix(in srgb, var(--c-good) 20%, transparent);
-    color: var(--c-good);
+    color: var(--good-text);
   }
   .actions {
     display: flex;

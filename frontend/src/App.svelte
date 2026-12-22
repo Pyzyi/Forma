@@ -29,6 +29,15 @@
     { href: "/settings", label: "Einstellungen", icon: "settings" },
   ] as const;
 
+  const METRIC_TITLE: Record<string, string> = {
+    heart: "Herzfrequenz",
+    battery: "Body Battery",
+    sleep: "Schlaf",
+    hrv: "HRV",
+    steps: "Schritte",
+    recovery: "Erholung",
+  };
+
   let bootError = $state<string | null>(null);
 
   // Every minute, and when the app comes back to the front: ask for fresh data.
@@ -62,13 +71,20 @@
     void app.refreshLive();
   }
 
-  onMount(async () => {
+  async function boot() {
     try {
       await app.loadAuth();
+      bootError = null;
       if (ready) await bootstrapSession();
     } catch {
       bootError = "Der Server ist nicht erreichbar.";
     }
+  }
+  onMount(() => {
+    void boot();
+    const online = () => (bootError ? void boot() : void app.dataVersion++);
+    addEventListener("online", online);
+    return () => removeEventListener("online", online);
   });
 
   async function onAuthenticated() {
@@ -77,12 +93,12 @@
   }
 </script>
 
-<svelte:head><title>{section === "/" && router.path !== "/" ? (router.path === "/day" ? "Mein Tag" : "Details") : NAV.find((i) => i.href === section)?.label} · Forma</title></svelte:head>
+<svelte:head><title>{section === "/" && router.path !== "/" ? (router.path === "/day" ? "Mein Tag" : (METRIC_TITLE[router.query.get("m") ?? ""] ?? "Details")) : NAV.find((i) => i.href === section)?.label} · Forma</title></svelte:head>
 
 <Toasts />
 
 {#if bootError}
-  <div class="splash"><Logo size={40} /><p class="muted">{bootError}</p></div>
+  <div class="splash"><Logo size={40} /><p class="muted">{bootError}</p><button class="btn" type="button" onclick={boot}>Erneut versuchen</button></div>
 {:else if !app.auth}
   <div class="splash"><Logo size={40} /><Spinner size={20} /></div>
 {:else if !app.auth.has_user || (app.auth.authenticated && !app.auth.onboarding_complete)}
@@ -228,7 +244,7 @@
   .demo {
     align-self: flex-start;
     margin-left: 12px;
-    color: color-mix(in srgb, var(--c-fair) 70%, var(--text));
+    color: var(--fair-text);
     background: color-mix(in srgb, var(--c-fair) 14%, transparent);
   }
   .logout {

@@ -24,7 +24,7 @@
   .insecure :global(svg) {
     flex: none;
     margin-top: 2px;
-    color: var(--c-fair);
+    color: var(--fair-text);
   }
   .insecure p {
     margin: 0;

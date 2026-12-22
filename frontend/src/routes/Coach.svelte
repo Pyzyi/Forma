@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ErrorCard from "../lib/components/ErrorCard.svelte";
   import { tick } from "svelte";
   import { ApiError, del, get, stream } from "../lib/api";
   import { app } from "../lib/app.svelte";
@@ -10,7 +11,7 @@
   import SharedData from "../lib/components/SharedData.svelte";
 
   type Msg = { id: number | string; role: "user" | "assistant"; content: string; error?: boolean };
-  type Status = { configured: boolean; consent: boolean; model: string | null; ask_plan: boolean; ask_nutrition: boolean };
+  type Status = { configured: boolean; consent: boolean; model: string | null; ask_plan: boolean; ask_nutrition: boolean; ask_insights: boolean };
 
   const MAX_LEN = 2000;
   const SUGGESTIONS = [
@@ -28,8 +29,10 @@
   let scroller: HTMLDivElement | undefined = $state();
   let textarea: HTMLTextAreaElement | undefined = $state();
   let clearOpen = $state(false);
+  let error = $state<string | null>(null);
 
   async function load() {
+    error = null;
     try {
       status = await get<Status>("/api/coach/status");
       if (status.configured && status.consent) {
@@ -38,7 +41,7 @@
         await scrollDown();
       }
     } catch (e) {
-      app.toast(e instanceof ApiError ? e.message : "Coach konnte nicht geladen werden.", "error");
+      error = e instanceof ApiError ? e.message : "Der Coach konnte nicht geladen werden.";
     }
   }
 
@@ -46,6 +49,13 @@
     load();
     return () => controller?.abort();
   });
+
+  /** The answered question is gone: go on to the next one, or to the text field. */
+  async function answered(key: "ask_plan" | "ask_nutrition" | "ask_insights") {
+    if (status) status[key] = false;
+    await tick();
+    (scroller?.querySelector<HTMLElement>("section.ask button") ?? textarea)?.focus();
+  }
 
   async function scrollDown() {
     await tick();
@@ -142,8 +152,9 @@
     {/if}
   </header>
 
+  {#if error}<ErrorCard message={error} onretry={load} />{/if}
   {#if !status}
-    <div class="skeleton sk"></div>
+    {#if !error}<div class="skeleton sk"></div>{/if}
   {:else if !status.configured || !status.consent}
     <section class="card setup">
       <span class="setup-ico"><Icon name="coach" size={26} /></span>
@@ -155,7 +166,7 @@
           Hinterlege einen OpenRouter-API-Schlüssel und wähle ein Mistral-Modell. Übermittelt wird erst etwas, wenn du ausdrücklich einwilligst. Voreingestellt sind Mistral AI als einziger Anbieter und Zero Data Retention.
         {/if}
       </p>
-      <a class="btn btn-primary" href="/settings" {@attach link}>Zu den Einstellungen</a>
+      <a class="btn btn-primary" href="/settings?tab=ai" {@attach link}>Zu den Einstellungen</a>
       {#if status.configured}<SharedData />{/if}
     </section>
   {:else}
@@ -165,7 +176,7 @@
           <div class="intro">
             <span class="setup-ico"><Icon name="coach" size={24} /></span>
             <h2 class="title">Frag deinen Coach</h2>
-            <p class="muted small">Der Coach kennt deine Erholung, Belastung, Schlaf und die letzten Einheiten, auf Wunsch auch deinen Trainingsplan und deine Ernährung – aber weder deinen Namen noch dein Geburtsdatum.</p>
+            <p class="muted small">Der Coach kennt deine Erholung, Belastung, Schlaf und die letzten Einheiten, auf Wunsch auch deinen Trainingsplan, deine Ernährung und gefundene Zusammenhänge – aber weder deinen Namen noch dein Geburtsdatum.</p>
             <div class="chips suggestions">
               {#each SUGGESTIONS as s (s)}<button class="chip" onclick={() => send(s)}>{s}</button>{/each}
             </div>
@@ -184,8 +195,9 @@
             </div>
           {/each}
         {/if}
-        {#if status.ask_plan}<ShareConsent what="plan" onanswer={() => status && (status.ask_plan = false)} />
-        {:else if status.ask_nutrition}<ShareConsent what="nutrition" onanswer={() => status && (status.ask_nutrition = false)} />{/if}
+        {#if status.ask_plan}<ShareConsent what="plan" onanswer={() => answered("ask_plan")} />
+        {:else if status.ask_nutrition}<ShareConsent what="nutrition" onanswer={() => answered("ask_nutrition")} />
+        {:else if status.ask_insights}<ShareConsent what="insights" onanswer={() => answered("ask_insights")} />{/if}
       </div>
 
       <form
@@ -312,7 +324,7 @@
     overflow-wrap: anywhere;
   }
   .msg.error .bubble {
-    color: var(--c-poor);
+    color: var(--poor-text);
   }
   .avatar {
     flex: none;

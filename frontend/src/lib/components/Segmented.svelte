@@ -12,14 +12,26 @@
     const on = root?.querySelector<HTMLElement>("[aria-checked=true]");
     if (root && on && root.scrollWidth > root.clientWidth) root.scrollLeft = on.offsetLeft - (root.clientWidth - on.offsetWidth) / 2;
   });
+
+  const KEYS: Record<string, number> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+  function onkeydown(e: KeyboardEvent) {
+    const step = KEYS[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const at = (options.findIndex((o) => o.value === value) + step + options.length) % options.length;
+    value = options[at].value;
+    root?.querySelectorAll("button")[at]?.focus();
+  }
 </script>
 
 <div bind:this={root} class="seg" role="radiogroup" aria-label={label}>
-  {#each options as opt (opt.value)}
+  {#each options as opt, i (opt.value)}
     <button
       type="button"
       role="radio"
       aria-checked={value === opt.value}
+      tabindex={value === opt.value || (i === 0 && !options.some((o) => o.value === value)) ? 0 : -1}
+      {onkeydown}
       onclick={() => (value = opt.value)} class={{ active: value === opt.value }}>{opt.label}</button
     >
   {/each}
