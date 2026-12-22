@@ -204,7 +204,7 @@ def test_unchanged_routines_are_not_rewritten_but_damaged_ones_are(store: Store)
 
 
 def test_match_routine() -> None:
-    done = [{"title": "Ex", "template_id": x, "sets": []} for x in ("a1", "a2", "a3")]
+    done: list[dict[str, Any]] = [{"title": "Ex", "template_id": x, "sets": []} for x in ("a1", "a2", "a3")]
     assert match_routine({"routine_id": "b", "title": "A", "exercises": done}, ABC) == "b"  # Hevy's own link wins
     assert match_routine({"routine_id": "deleted", "title": "a", "exercises": []}, ABC) == "a"
     assert match_routine({"title": "Abends", "exercises": done}, ABC) == "a"
