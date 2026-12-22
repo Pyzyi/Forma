@@ -162,12 +162,16 @@ jobs:
           exit 1
 
   publish-latest:
-    name: Publish image (latest)
+    name: Publish image (latest, version)
     needs: publish
     runs-on: ubuntu-latest
     permissions:
+      contents: read
       packages: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Combine both architectures
         env:
           TOKEN: ${{ github.token }}
@@ -176,3 +180,17 @@ jobs:
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx imagetools create -t "$image:latest" -t "$image:sha-$GITHUB_SHA" \
             "$image:sha-$GITHUB_SHA-amd64" "$image:sha-$GITHUB_SHA-arm64"
+      # A version tag is set once and never moved: raise __version__ for a new one.
+      - name: Tag the version
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          version="v$(sed -n 's/^__version__ = "\([0-9.]*\)"$/\1/p' backend/app/__init__.py)"
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if found=$(docker buildx imagetools inspect "$image:$version" 2>&1); then
+            echo "$version is already published"
+          elif grep -qi "not found" <<< "$found"; then
+            docker buildx imagetools create -t "$image:$version" "$image:sha-$GITHUB_SHA"
+          else
+            echo "$found"
+            exit 1
+          fi
