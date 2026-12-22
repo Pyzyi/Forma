@@ -1,16 +1,18 @@
-"""Read-only dashboard, trends and training views plus sync control."""
+"""Dashboard, trends, training views and training plan, plus sync control."""
 
 from __future__ import annotations
 
 import threading
 from dataclasses import asdict
 from datetime import date, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, HTTPException, Path, Query, status
+from fastapi import APIRouter, HTTPException, Path, Query, Request, status
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..core.ratelimit import RateLimiter
-from .deps import AuthSession, Ctx
+from ..services.plan import MAX_SEQUENCE, PlanError
+from .deps import AuthSession, Ctx, data_write
 
 router = APIRouter(prefix="/api", tags=["data"])
 
@@ -19,7 +21,7 @@ SESSION_ID = r"^(hevy|garmin):[A-Za-z0-9-]{1,64}$"
 
 @router.get("/dashboard")
 def dashboard(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
-    return ctx.analytics.today()
+    return ctx.analytics.today() | {"training_plan": ctx.plan.upcoming()}
 
 
 @router.get("/trends")
@@ -44,6 +46,53 @@ def session_detail(ctx: Ctx, _: AuthSession, session_id: Annotated[str, Path(pat
 @router.get("/training/strength")
 def strength(ctx: Ctx, _: AuthSession, weeks: Annotated[int, Query(ge=4, le=52)] = 12) -> dict[str, Any]:
     return ctx.analytics.strength_stats(weeks)
+
+
+RoutineId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+
+
+class PlanBody(BaseModel):
+    """``week``: a routine or a rest day for Monday to Sunday; ``sequence``: a fixed order."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Literal["week", "sequence"]
+    week: Annotated[list[RoutineId | None], Field(min_length=7, max_length=7)] | None = None
+    sequence: Annotated[list[RoutineId], Field(min_length=1, max_length=MAX_SEQUENCE)] | None = None
+
+
+@router.get("/training/plan")
+def get_plan(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+    state = ctx.store.get_sync_state("hevy_routines")
+    plan = ctx.store.get_plan()
+    return {
+        "hevy": ctx.store.has_secret("hevy_api_key"),
+        "synced_at": state["last_success"],
+        "error": state["last_error"],
+        "routines": ctx.store.get_routines(),
+        "plan": plan,
+        "suggestion": None if plan else ctx.plan.suggestion(),
+        "next": ctx.plan.upcoming(),
+    }
+
+
+@router.put("/training/plan")
+def save_plan(body: PlanBody, request: Request, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+    with data_write(request, ctx):
+        try:
+            plan = ctx.plan.check(body.kind, body.week, body.sequence)
+        except PlanError as exc:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+        ctx.store.set_plan(plan)
+        ctx.store.audit("plan.updated")
+    return get_plan(ctx, _)
+
+
+@router.delete("/training/plan")
+def delete_plan(request: Request, ctx: Ctx, _: AuthSession) -> dict[str, Any]:
+    with data_write(request, ctx):
+        ctx.store.delete_plan()
+        ctx.store.audit("plan.deleted")
+    return get_plan(ctx, _)
 
 
 @router.get("/day/{day}")

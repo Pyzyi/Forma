@@ -6,10 +6,11 @@
   import Icon from "../lib/components/Icon.svelte";
   import Markdown from "../lib/components/Markdown.svelte";
   import Modal from "../lib/components/Modal.svelte";
+  import PlanConsent from "../lib/components/PlanConsent.svelte";
   import SharedData from "../lib/components/SharedData.svelte";
 
   type Msg = { id: number | string; role: "user" | "assistant"; content: string; error?: boolean };
-  type Status = { configured: boolean; consent: boolean; model: string | null };
+  type Status = { configured: boolean; consent: boolean; model: string | null; ask_plan: boolean };
 
   const MAX_LEN = 2000;
   const SUGGESTIONS = [
@@ -164,7 +165,7 @@
           <div class="intro">
             <span class="setup-ico"><Icon name="coach" size={24} /></span>
             <h2 class="title">Frag deinen Coach</h2>
-            <p class="muted small">Der Coach kennt deine Erholung, Belastung, Schlaf und die letzten Einheiten – aber weder deinen Namen noch dein Geburtsdatum.</p>
+            <p class="muted small">Der Coach kennt deine Erholung, Belastung, Schlaf und die letzten Einheiten, auf Wunsch auch deinen Trainingsplan – aber weder deinen Namen noch dein Geburtsdatum.</p>
             <div class="chips suggestions">
               {#each SUGGESTIONS as s (s)}<button class="chip" onclick={() => send(s)}>{s}</button>{/each}
             </div>
@@ -183,6 +184,7 @@
             </div>
           {/each}
         {/if}
+        {#if status.ask_plan}<PlanConsent onanswer={() => status && (status.ask_plan = false)} />{/if}
       </div>
 
       <form

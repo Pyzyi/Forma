@@ -31,6 +31,7 @@
     scrollbar-width: none;
   }
   button {
+    flex: none;
     height: 30px;
     min-width: 40px;
     padding: 0 14px;

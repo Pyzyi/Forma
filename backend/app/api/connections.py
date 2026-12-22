@@ -17,7 +17,7 @@ from ..core import guard
 from ..core.guard import Token
 from ..core.ratelimit import RateLimiter
 from ..integrations.base import IntegrationError
-from ..services.sync import GARMIN_STATE, NOTICE
+from ..services.sync import GARMIN_STATE, HEVY_STATE, NOTICE
 from .deps import AuthSession, Ctx
 
 router = APIRouter(prefix="/api", tags=["connections"])
@@ -169,7 +169,7 @@ async def connect_hevy(body: ApiKey, ctx: Ctx, _: AuthSession) -> dict[str, bool
 
     def store() -> None:
         ctx.store.set_secret("hevy_api_key", key)
-        for name in ("hevy", "hevy_templates", "live_workouts", "full"):
+        for name in (*HEVY_STATE, "live_workouts", "full"):
             ctx.store.reset_sync_state(name)
 
     _store_key(ctx, guard.HEVY, token, store)
@@ -181,8 +181,8 @@ async def connect_hevy(body: ApiKey, ctx: Ctx, _: AuthSession) -> dict[str, bool
 def disconnect_hevy(ctx: Ctx, _: AuthSession) -> dict[str, bool]:
     with ctx.guard.change(guard.HEVY):
         ctx.store.delete_secret("hevy_api_key")
-        ctx.store.reset_sync_state("hevy")
-        ctx.store.reset_sync_state("hevy_templates")
+        for name in HEVY_STATE:
+            ctx.store.reset_sync_state(name)
     ctx.store.audit("connection.hevy_disconnected")
     return {"ok": True}
 

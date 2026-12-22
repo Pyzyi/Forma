@@ -91,6 +91,8 @@ def test_export_covers_every_table_with_personal_data(client: TestClient, ctx: A
         "ai_costs": "ai_costs",
         "body_measurements": "body_measurements",
         "exercise_templates": "exercise_templates",
+        "routines": "routines",
+        "training_plan": "training_plan",
         "coach_messages": "coach_messages",
         "coach_briefs": "coach_briefs",
         "sync_state": "sync_state",

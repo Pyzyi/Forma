@@ -41,6 +41,7 @@ PAUSE_WAIT_S = 8.0
 FULL_RETRY_S = 15 * 60
 # Reset together on (dis)connect.
 GARMIN_STATE = ("garmin", "garmin_retry", "garmin_span", "garmin_live", "live_workouts", "full")
+HEVY_STATE = ("hevy", "hevy_templates", "hevy_routines")
 
 
 @dataclass
@@ -554,6 +555,7 @@ class SyncEngine:
             else:
                 updated = list(client.workouts())
             measurements = list(client.body_measurements())
+            routines, routines_error = self._fetch_routines(client)
         with self._writing("hevy"):
             keep = self._retention_cutoff()  # expired records are not stored in the first place
             for wid in deleted:
@@ -567,7 +569,21 @@ class SyncEngine:
                 if day >= keep.day:
                     self.store.upsert_body(mid, day, "hevy", payload)
             self.store.update_sync_state("hevy", cursor=started)
+            if routines is not None:
+                self.store.replace_routines(routines)
+                self.store.update_sync_state("hevy_routines", last_success=now())
+            self.store.update_sync_state("hevy_routines", last_attempt=now(), last_error=routines_error)
         self.status.progress = max(self.status.progress, 0.95)
+
+    @staticmethod
+    def _fetch_routines(client: Any) -> tuple[list[dict[str, Any]] | None, str | None]:
+        """(routines, error). Extra data: if it fails, the workouts still count and
+        the routines of the last run stay."""
+        try:
+            return client.routines(), None
+        except IntegrationError as exc:
+            log.warning("Hevy routines not available: %s", exc)
+            return None, str(exc)
 
     def _drop_missing_hevy(self, fetched: list[tuple[str, int, dict[str, Any]]]) -> None:
         """After a full fetch, remove stored Hevy workouts that no longer exist there

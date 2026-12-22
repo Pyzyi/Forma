@@ -28,6 +28,8 @@ _ENCRYPTED = (
     ("activities", "id", "payload_enc", "activity"),
     ("body_measurements", "id", "payload_enc", "body"),
     ("exercise_templates", "id", "payload_enc", "template"),
+    ("routines", "id", "payload_enc", "routine"),
+    ("training_plan", "id", "payload_enc", "plan"),
     ("coach_messages", "id", "content_enc", "coach"),
     ("coach_briefs", "day", "content_enc", "brief"),
 )
@@ -35,7 +37,7 @@ _ENCRYPTED = (
 SECRET_NAMES = frozenset({"garmin_api_key", "hevy_api_key", "openrouter_api_key"})
 
 # Audit-log retention (see Store.audit).
-AUDIT_ROUTINE_EVENTS = ("sync.manual", "profile.updated", "settings.updated", "retention.purge")
+AUDIT_ROUTINE_EVENTS = ("sync.manual", "profile.updated", "settings.updated", "plan.updated", "plan.deleted", "retention.purge")
 AUDIT_KEEP_ROUTINE = 300
 AUDIT_KEEP_FAILURES = 500
 AUDIT_KEEP_SECURITY = 2000
@@ -373,6 +375,41 @@ class Store:
         rows = self.db.conn().execute("SELECT id, payload_enc FROM exercise_templates").fetchall()
         return {r["id"]: value for r, value in self._open(rows, "exercise_templates", "id", "payload_enc", "template")}
 
+    # -- routines and training plan ----------------------------------------
+    def replace_routines(self, routines: list[dict[str, Any]]) -> None:
+        """Store exactly these routines, in this order; anything else is gone in Hevy."""
+        stored = self.db.conn().execute("SELECT COUNT(*) FROM routines").fetchone()[0]
+        if stored == len(routines) and self.get_routines() == routines:
+            return  # nothing to rewrite (the usual case, every few minutes)
+        with self.db.tx() as c:
+            c.execute("DELETE FROM routines")
+            c.executemany(
+                "INSERT INTO routines(id, position, payload_enc) VALUES(?, ?, ?)",
+                [(r["id"], i, self.keys.data.encrypt_json(r, f"routine:{r['id']}")) for i, r in enumerate(routines)],
+            )
+
+    def get_routines(self) -> list[dict[str, Any]]:
+        rows = self.db.conn().execute("SELECT id, payload_enc FROM routines ORDER BY position").fetchall()
+        return [value for _, value in self._open(rows, "routines", "id", "payload_enc", "routine")]
+
+    def set_plan(self, plan: dict[str, Any]) -> None:
+        blob = self.keys.data.encrypt_json(plan, "plan:1")
+        with self.db.tx() as c:
+            c.execute(
+                "INSERT INTO training_plan(id, payload_enc, updated_at) VALUES(1, ?, ?) "
+                "ON CONFLICT(id) DO UPDATE SET payload_enc = excluded.payload_enc, updated_at = excluded.updated_at",
+                (blob, now()),
+            )
+
+    def get_plan(self) -> dict[str, Any] | None:
+        rows = self.db.conn().execute("SELECT id, payload_enc FROM training_plan").fetchall()
+        return next((value for _, value in self._open(rows, "training_plan", "id", "payload_enc", "plan")), None)
+
+    def delete_plan(self) -> None:
+        with self.db.tx() as c:
+            c.execute("DELETE FROM training_plan")
+        self.db.checkpoint()
+
     # -- coach -----------------------------------------------------------
     def add_coach_message(self, role: str, content: str) -> int:
         ts = now()
@@ -385,6 +422,9 @@ class Store:
             blob = self.keys.data.encrypt_json(content, f"coach:{msg_id}")
             c.execute("UPDATE coach_messages SET content_enc = ? WHERE id = ?", (blob, msg_id))
         return msg_id
+
+    def last_coach_message_id(self) -> int:
+        return int(self.db.conn().execute("SELECT COALESCE(MAX(id), 0) FROM coach_messages").fetchone()[0])
 
     def get_coach_messages(self, limit: int = 100) -> list[dict[str, Any]]:
         rows = (
@@ -530,6 +570,8 @@ class Store:
                 "activities",
                 "body_measurements",
                 "exercise_templates",
+                "routines",
+                "training_plan",
                 "coach_messages",
                 "coach_briefs",
                 "sync_state",
@@ -544,6 +586,8 @@ class Store:
                 "activities",
                 "body_measurements",
                 "exercise_templates",
+                "routines",
+                "training_plan",
                 "coach_messages",
                 "coach_briefs",
                 "sync_state",

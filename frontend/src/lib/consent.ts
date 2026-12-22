@@ -9,9 +9,12 @@ export const SHARED_DATA =
   "Trainingsbelastung der letzten 4 Wochen; Kraft-Bestwerte der letzten 8 Wochen; die letzten 20 Chatnachrichten; " +
   "Einschränkungen nur bei gesonderter Freigabe";
 
+/** Sent only with its own permission (`ai_share_plan`). */
+export const PLAN_DATA = "dein Trainingsplan mit Routinennamen, geplanten Übungen, Sätzen und den zuletzt bewegten Gewichten";
+
 export const NOT_SHARED =
   "Nicht übermittelt werden dein Name, Geburtsdatum, Geräte- oder Konto-Kennungen und GPS-Daten. " +
-  "Selbst vergebene Übungsnamen aus Hevy gehen unverändert mit.";
+  "Selbst vergebene Übungs- und Routinennamen aus Hevy gehen unverändert mit; Notizen aus Routinen speichert Forma gar nicht erst.";
 
 /** Who receives the data under the given privacy settings, and what they may keep. */
 export function recipients(onlyMistral: boolean, zdr: boolean): string {

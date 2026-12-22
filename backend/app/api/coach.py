@@ -55,13 +55,15 @@ def coach_status(ctx: Ctx, _: AuthSession) -> dict[str, Any]:
         "configured": ctx.store.has_secret("openrouter_api_key") and bool(s.get("ai_model")),
         "consent": bool(s.get("ai_consent")),
         "model": s.get("ai_model"),
+        # The user agreed before Forma had a training plan: ask once whether it may be sent.
+        "ask_plan": bool(s.get("ai_consent")) and s.get("ai_share_plan") is None and ctx.store.get_plan() is not None,
     }
 
 
 @router.get("/context")
 def context_preview(ctx: Ctx, _: AuthSession) -> dict[str, str]:
     """Exactly the data block that would be sent to the model (transparency)."""
-    return {"context": ctx.coach.build_context()}
+    return {"context": ctx.coach.build_context(preview=True)}
 
 
 @router.get("/messages")

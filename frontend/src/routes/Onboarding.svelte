@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { ApiError, get, post, put } from "../lib/api";
   import { app } from "../lib/app.svelte";
-  import { NOT_SHARED, SHARED_DATA, recipients } from "../lib/consent";
+  import { NOT_SHARED, PLAN_DATA, SHARED_DATA, recipients } from "../lib/consent";
   import { n } from "../lib/format";
   import { EQUIPMENT, FIELD_LABELS, GOALS, LEVELS, SEX, SPORTS, TONES } from "../lib/labels";
   import type { AiModel, Connections, ProfileView } from "../lib/types";
@@ -197,7 +197,7 @@
     run(async () => {
       if (aiConnected) {
         if (!consent) throw new ApiError(400, "Ohne Einwilligung kann der Coach keine Daten auswerten.");
-        await put("/api/settings", { ai_model: model || undefined, ai_zdr: zdr, ai_only_mistral: onlyMistral, ai_consent: true });
+        await put("/api/settings", { ai_model: model || undefined, ai_zdr: zdr, ai_only_mistral: onlyMistral, ai_consent: true, ai_share_plan: true });
       }
       next();
     });
@@ -470,7 +470,7 @@
             </div>
             <label class="consent">
               <input type="checkbox" bind:checked={consent} />
-              <span class="small">Ich willige ausdrücklich ein, dass folgende Daten zur Erstellung von Empfehlungen an {recipients(onlyMistral, zdr)} übermittelt werden: {SHARED_DATA} (Art. 9 Abs. 2 lit. a DSGVO). Die Einwilligung kann ich jederzeit in den Einstellungen widerrufen.</span>
+              <span class="small">Ich willige ausdrücklich ein, dass folgende Daten zur Erstellung von Empfehlungen an {recipients(onlyMistral, zdr)} übermittelt werden: {SHARED_DATA}; {PLAN_DATA} (Art. 9 Abs. 2 lit. a DSGVO). Die Einwilligung kann ich jederzeit in den Einstellungen widerrufen.</span>
             </label>
             <p class="hint">{NOT_SHARED} Die Einwilligung ist freiwillig; ohne sie funktioniert alles außer dem Coach.</p>
             <div><SharedData /></div>

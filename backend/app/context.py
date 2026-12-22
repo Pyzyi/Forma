@@ -14,6 +14,7 @@ from .db.store import Store
 from .integrations import Integrations
 from .services.analytics import Analytics
 from .services.coach import CoachService
+from .services.plan import PlanService
 from .services.profile import ProfileService
 from .services.sync import SyncEngine
 
@@ -31,6 +32,7 @@ class AppContext:
     sync: SyncEngine
     analytics: Analytics
     profile: ProfileService
+    plan: PlanService
     coach: CoachService
     ai_limiter: RateLimiter
     guard: WriteGuard
@@ -69,6 +71,7 @@ def build_context(settings: Settings) -> AppContext:
         sync=SyncEngine(store, integrations, settings.initial_backfill_days, guard),
         analytics=analytics,
         profile=ProfileService(store),
+        plan=PlanService(store),
         coach=CoachService(store, analytics),
         ai_limiter=RateLimiter(limit=20, window_s=60),
         guard=guard,

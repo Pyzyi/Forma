@@ -120,3 +120,6 @@ const usd2 = new Intl.NumberFormat("de-DE", { style: "currency", currency: "USD"
 const usd4 = new Intl.NumberFormat("de-DE", { style: "currency", currency: "USD", maximumFractionDigits: 4 });
 /** Dollars; amounts below ten cents with more digits, a chat answer costs fractions of a cent. */
 export const usd = (v: number | null | undefined) => (typeof v !== "number" ? "–" : v > 0 && v < 0.1 ? usd4.format(v) : usd2.format(v));
+
+/** Weights with up to two decimals: plates come in 1.25 kg steps. */
+export const kg = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 2 });

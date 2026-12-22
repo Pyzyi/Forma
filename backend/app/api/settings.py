@@ -31,6 +31,9 @@ DEFAULTS: dict[str, Any] = {
     "ai_only_mistral": True,
     "ai_consent": False,
     "ai_consent_at": None,
+    # Sending the training plan came later and needs its own yes; None: never asked.
+    "ai_share_plan": None,
+    "ai_history_after": 0,  # chat messages up to this id are no longer sent along
     "retention_days": 730,
     "theme": "dark",
     "sync_minutes": 5,
@@ -43,6 +46,7 @@ class SettingsUpdate(BaseModel):
     ai_zdr: bool | None = None
     ai_only_mistral: bool | None = None
     ai_consent: bool | None = None
+    ai_share_plan: bool | None = None
     retention_days: Annotated[int, Field(ge=0, le=3650)] | None = None
     theme: Literal["dark", "light", "system"] | None = None
     sync_minutes: Literal[5, 15, 30, 60] | None = None
@@ -80,6 +84,11 @@ def update_settings(body: SettingsUpdate, request: Request, ctx: Ctx, _: AuthSes
         if "ai_consent" in changes:
             changes["ai_consent_at"] = int(datetime.now(UTC).timestamp()) if changes["ai_consent"] else None
             ctx.store.audit("privacy.ai_consent_" + ("given" if changes["ai_consent"] else "withdrawn"))
+        if "ai_share_plan" in changes and changes["ai_share_plan"] != current["ai_share_plan"]:
+            ctx.store.audit("privacy.ai_plan_" + ("shared" if changes["ai_share_plan"] else "withheld"))
+            if current["ai_share_plan"]:  # withdrawn: earlier answers may quote the plan
+                with ctx.guard.change(guard.COACH):  # also one that is still streaming
+                    changes["ai_history_after"] = ctx.store.last_coach_message_id()
         if changes:
             ctx.store.set_settings(changes)
             ctx.store.audit("settings.updated", ",".join(sorted(changes))[:200])
@@ -117,6 +126,8 @@ async def export(body: PasswordConfirm, request: Request, ctx: Ctx, _: AuthSessi
             "activities": [{"id": a.id, "source": a.source, "start_ts": a.start_ts, "linked_id": a.linked_id, **a.payload} for a in acts],
             "body_measurements": ctx.store.get_body_range(far_past, far_future),
             "exercise_templates": ctx.store.get_templates(),
+            "routines": ctx.store.get_routines(),
+            "training_plan": ctx.store.get_plan(),
             "coach_messages": ctx.store.get_coach_messages(limit=100_000),
             "coach_briefs": ctx.store.get_all_briefs(),
             "sync_state": ctx.store.get_all_sync_state(),

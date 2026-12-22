@@ -344,7 +344,11 @@ class FakeHevyClient:
             for _ in range(3):
                 sets.append({"type": "normal", "weight_kg": top, "reps": max(3, reps + r.randint(-2, 1)), "rpe": round(r.uniform(7, 9), 1)})
             exercises.append({"title": title, "template_id": tid, "sets": sets})
-        return f"hevy:demo-{d.isoformat()}", start, {"title": f"{split} Day", "end_ts": start + 4000, "exercises": exercises}
+        return (
+            f"hevy:demo-{d.isoformat()}",
+            start,
+            {"title": f"{split} Day", "routine_id": f"demo-{split.lower()}", "end_ts": start + 4000, "exercises": exercises},
+        )
 
     def workouts(self) -> Iterator[tuple[str, int, dict[str, Any]]]:
         for idx, (d, split) in enumerate(_training_days()):
@@ -359,6 +363,27 @@ class FakeHevyClient:
         return [
             {"id": tid, "title": title, "type": "weight_reps", "primary": primary, "secondary": secondary or None}
             for tid, title, primary, secondary, _, _ in _EXERCISES
+        ]
+
+    def routines(self) -> list[dict[str, Any]]:
+        lookup = {e[0]: e for e in _EXERCISES}
+        return [
+            {
+                "id": f"demo-{split.lower()}",
+                "title": f"{split} Day",
+                "folder": "Push / Pull / Legs",
+                "exercises": [
+                    {
+                        "title": lookup[tid][1],
+                        "template_id": tid,
+                        "rest_s": 120,
+                        "sets": [{"type": "warmup", "weight_kg": lookup[tid][4] * 0.5, "reps_min": 10, "reps_max": 10}]
+                        + [{"type": "normal", "weight_kg": lookup[tid][4], "reps_min": lookup[tid][5] - 2, "reps_max": lookup[tid][5]}] * 3,
+                    }
+                    for tid in tids
+                ],
+            }
+            for split, tids in _SPLITS.items()
         ]
 
     def body_measurements(self) -> list[tuple[str, str, dict[str, Any]]]:

@@ -110,6 +110,13 @@ class FakeHevy:
         self.events: tuple[list[Any], list[str]] = ([], [])
         self.since: list[str] = []
         self.template_calls = 0
+        self.routines_list: list[dict[str, Any]] | None = []
+        self.routines_error: IntegrationError | None = None
+
+    def routines(self) -> list[dict[str, Any]] | None:
+        if self.routines_error:
+            raise self.routines_error
+        return self.routines_list
 
     def __enter__(self) -> FakeHevy:
         return self

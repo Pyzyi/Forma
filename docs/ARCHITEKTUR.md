@@ -31,12 +31,13 @@
    - Tagesverläufe (Puls, Body Battery, HRV der Nacht) für heute und alle noch offenen Tage, neueste zuerst, 15 je Lauf, bis 365 Tage erreicht sind. Endet ein Verlauf früh, weil die Uhr noch nicht übertragen hat, wird er eine Woche lang erneut geholt.
    - Dazwischen eine **schnelle Aktualisierung** nur für heute (wenige Abrufe, neue Trainings höchstens alle 15 Minuten): alle 5 bis 60 Minuten, solange die App offen ist, sonst höchstens alle 15 Minuten. Bremst Garmin (429), pausieren die automatischen Abrufe bei Garmin 15 Minuten, bei Wiederholung doppelt so lange, bis zu 6 Stunden.
    - Schritte liefert Garmin nur als Tagessumme. Forma merkt sich die Summe bei jeder Aktualisierung und berechnet daraus die Stunden.
-   - Hevy: Workouts inklusive Änderungen und Löschungen (Events-Endpunkt), Übungsvorlagen, Körpermaße.
+   - Hevy: Workouts inklusive Änderungen und Löschungen (Events-Endpunkt), Übungsvorlagen, Körpermaße, Routinen samt Ordnern (ohne Notizen). Die Routinen ersetzen den gespeicherten Stand nur, wenn die Liste vollständig ankam; schlägt ihr Abruf fehl, zählen die Workouts trotzdem.
    - Normalisierung in ein gemeinsames Format. Jedes Feld wird geprüft und begrenzt; was nicht passt, wird verworfen.
 2. **Deduplizierung**: Ein Hevy-Workout, das sich zeitlich mit einer Garmin-Krafteinheit überschneidet, wird mit ihr verknüpft. Angezeigt wird eine Einheit mit den Satzdaten aus Hevy und der Herzfrequenz aus Garmin.
 3. **Profil-Herkunft**: Jeder Profilwert hat eine Quelle (`sync:garmin`, `sync:hevy`, `manual`). Manuelle Werte haben Vorrang; „Zurücksetzen“ stellt den synchronisierten Wert wieder her. Beim Gewicht gewinnt die jeweils jüngste Messung.
 4. **Analytik** wird bei Abruf aus den entschlüsselten Daten berechnet; es gibt keine zweite, unverschlüsselte Kopie.
-5. **Coach**: Aus den Daten wird ein kompakter Kontext gebaut (Profil, 14 Tage Kennzahlen, letzte Einheiten, Belastung, Bestwerte). Er geht nur nach Einwilligung an OpenRouter und ist in der App unter „Geteilte Daten“ vorab einsehbar.
+5. **Trainingsplan**: Hevy kennt keinen Zeitplan, deshalb liegt er in Forma (feste Wochentage oder feste Reihenfolge). Gespeichert ist nur der Plan selbst; was als Nächstes dran ist, ergibt sich bei jedem Abruf aus den Workouts. Ein Workout gehört zu der Routine, die Hevy nennt, sonst entscheiden Titel und Übungen.
+6. **Coach**: Aus den Daten wird ein kompakter Kontext gebaut (Profil, 14 Tage Kennzahlen, letzte Einheiten, Belastung, Bestwerte, bei eigener Freigabe der Trainingsplan). Er geht nur nach Einwilligung an OpenRouter und ist in der App unter „Geteilte Daten“ vorab einsehbar.
 
 ## Vertrauensgrenzen
 

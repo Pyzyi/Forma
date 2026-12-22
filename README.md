@@ -50,6 +50,12 @@ Forma verknüpft Hevy-Workouts mit der passenden Garmin-Einheit: Sätze und Gewi
   </tr>
 </table>
 
+### Trainingsplan: Was steht als Nächstes an?
+
+Forma holt deine Routinen aus Hevy (nur lesend) und macht daraus einen Plan: an festen Wochentagen oder in fester Reihenfolge, die sich mit einem ausgelassenen Tag einfach verschiebt. Aus deinen letzten Trainings entsteht ein Vorschlag, den du nur bestätigst oder anpasst. „Heute“ zeigt dann die nächste Einheit mit Übungen und den zuletzt bewegten Gewichten, und auf Wunsch bereitet dich der Coach gezielt darauf vor.
+
+<img src="docs/assets/plan.webp" alt="Trainingsplan mit den nächsten Einheiten, letzten Gewichten und der Trainingswoche" width="100%">
+
 ### Trends und Coach
 
 **Trends** von 7 Tagen bis 1 Jahr für Erholung, HRV, Ruhepuls, Schlaf, Belastung, Gewicht, VO2max und mehr. Der **Coach** beantwortet Fragen zu deinen Daten über OpenRouter, voreingestellt nur mit Mistral AI und Zero Data Retention, und erst nach ausdrücklicher Einwilligung. Was er kostet, steht in den Einstellungen.
@@ -103,7 +109,7 @@ sudo docker compose logs forma | grep Setup-Code
 sudo docker compose pull && sudo docker compose up -d
 ```
 
-`latest` ist immer der neueste Stand. Für eine feste Version trägst du in der `docker-compose.yml` an **beiden** Stellen `ghcr.io/pyzyi/forma:v0.2.1` statt `:latest` ein. Updates, auch Sicherheitsupdates, kommen dann erst, wenn du die Nummer änderst.
+`latest` ist immer der neueste Stand. Für eine feste Version trägst du in der `docker-compose.yml` an **beiden** Stellen `ghcr.io/pyzyi/forma:v0.3.0` statt `:latest` ein. Updates, auch Sicherheitsupdates, kommen dann erst, wenn du die Nummer änderst.
 
 <details>
 <summary>Selbst bauen statt herunterladen</summary>
@@ -157,7 +163,7 @@ Daten liegen unter `/DATA/AppData/forma/data`, der Master-Schlüssel bewusst get
 
 - **Verschlüsselung at rest**: Zugangsdaten *und* Gesundheitsdaten sind feldweise mit AES-256-GCM verschlüsselt (getrennte Schlüssel pro Zweck, gebunden an den Datensatz).
 - **Ein Konto, kein Fremdzugriff**: Argon2id-Passwörter, gehashte Sitzungs-Tokens, CSRF-Schutz, Login-Bremse und Host-Validierung. Dazu eine strikte Content Security Policy ohne Inline-Skripte und keine Drittanbieter-Ressourcen (Schrift und Diagramme sind selbst gehostet).
-- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Trainingsbelastung und Bestwerte, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird immer mit `data_collection: deny` aufgerufen; `zdr` und `only: ["mistral"]` sind voreingestellt und nur mit erneuter Einwilligung abschaltbar.
+- **Datenabfluss nur bewusst**: Externe Verbindungen gehen nur zu Garmin, Hevy und, falls eingerichtet, OpenRouter. An den Coach geht nur ein kompakter Auszug (Alter und Profil, Tageswerte der letzten 14 Tage, letzte Einheiten, Trainingsbelastung und Bestwerte, Chatverlauf), und nur nach Einwilligung nach Art. 9 DSGVO; der Trainingsplan nur mit eigener Freigabe. Der Auszug ist in der App vollständig einsehbar. OpenRouter wird immer mit `data_collection: deny` aufgerufen; `zdr` und `only: ["mistral"]` sind voreingestellt und nur mit erneuter Einwilligung abschaltbar.
 - **Betroffenenrechte eingebaut**: Datenexport (JSON), Löschung der Gesundheitsdaten oder des gesamten Kontos (inkl. Schlüsselrotation), einstellbare Aufbewahrungsfrist und ein Audit-Log.
 - **Gehärteter Container**: kein Root, schreibgeschütztes Dateisystem, keine Capabilities, Speicher- und CPU-Limits, hash-verifizierte Abhängigkeiten.
 

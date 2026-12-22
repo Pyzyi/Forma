@@ -165,6 +165,70 @@ export interface Dashboard {
   recent_sessions: Session[];
   has_data: boolean;
   course: { hr: Point[]; bb: Point[]; hr_latest: Point | null; bands: Band[] };
+  training_plan: PlanNext | null;
+}
+
+interface PlannedSet {
+  type: "normal" | "warmup" | "dropset" | "failure";
+  weight_kg?: number;
+  reps_min?: number;
+  reps_max?: number;
+  distance_m?: number;
+  duration_s?: number;
+}
+
+export interface Routine {
+  id: string;
+  title: string;
+  folder?: string;
+  exercises: { title: string; rest_s?: number; sets: PlannedSet[] }[];
+}
+
+/** An exercise of the next training: what is planned and what was lifted last time. */
+export interface PlannedExercise {
+  title: string;
+  sets: number;
+  reps_min: number | null;
+  reps_max: number | null;
+  weight_kg: number | null;
+  duration_s: number | null;
+  distance_m: number | null;
+  last: { date: string; sets: number; weight_kg?: number; reps?: number; duration_s?: number; distance_m?: number } | null;
+}
+
+export interface NextTraining {
+  /** Null in a fixed order: the user picks the day. */
+  date: string | null;
+  /** Index in the plan's week or sequence. */
+  place: number;
+  routine_id: string;
+  title: string;
+  exercises: PlannedExercise[];
+}
+
+export type PlanNext =
+  | { planned: false }
+  | {
+      planned: true;
+      kind: "week" | "sequence";
+      rest_today: boolean;
+      /** A planned routine was deleted in Hevy. */
+      missing: boolean;
+      done_today: string[];
+      outline: { weekday: number | null; title: string }[];
+      upcoming: NextTraining[];
+    };
+
+export type Plan = { kind: "week"; week: (string | null)[] } | { kind: "sequence"; sequence: string[] };
+
+export interface PlanData {
+  hevy: boolean;
+  synced_at: number | null;
+  error: string | null;
+  routines: Routine[];
+  plan: Plan | null;
+  suggestion: (Plan & { clear: boolean }) | null;
+  next: PlanNext | null;
 }
 
 export interface Trends {
@@ -193,6 +257,8 @@ export interface Settings {
   ai_only_mistral: boolean;
   ai_consent: boolean;
   ai_consent_at: number | null;
+  /** Null: never asked (consent from before there was a training plan). */
+  ai_share_plan: boolean | null;
   retention_days: number;
   theme: "dark" | "light" | "system";
   sync_minutes: 5 | 15 | 30 | 60;

@@ -3,14 +3,20 @@
   import { app } from "../lib/app.svelte";
   import { duration, n, shortDate } from "../lib/format";
   import { MUSCLES, labelOf } from "../lib/labels";
+  import { router } from "../lib/router.svelte";
   import type { Session, Strength } from "../lib/types";
   import Chart from "../lib/components/Chart.svelte";
+  import PlanTab from "../lib/components/PlanTab.svelte";
   import Segmented from "../lib/components/Segmented.svelte";
   import SessionDetail from "../lib/components/SessionDetail.svelte";
   import SessionRow from "../lib/components/SessionRow.svelte";
   import Sparkline from "../lib/components/Sparkline.svelte";
 
-  let tab = $state<"sessions" | "strength">("sessions");
+  // The view is part of the address, so links and reloads lead back to it.
+  const TABS = ["sessions", "strength", "plan"] as const;
+  type Tab = (typeof TABS)[number];
+  const tab = $derived<Tab>(TABS.find((t) => t === router.query.get("tab")) ?? "sessions");
+  const show = (t: Tab) => router.go(t === "sessions" ? "/training" : `/training?tab=${t}`, true);
   let range = $state(30);
   let filter = $state<"all" | "strength" | "cardio">("all");
   let sessions = $state<Session[] | null>(null);
@@ -90,15 +96,16 @@
     </div>
     <Segmented
       label="Ansicht"
-      bind:value={tab}
+      bind:value={() => tab, show}
       options={[
         { value: "sessions", label: "Einheiten" },
         { value: "strength", label: "Kraft" },
+        { value: "plan", label: "Plan" },
       ]}
     />
   </header>
 
-  {#if error}
+  {#if error && tab !== "plan"}
     <div class="card"><p class="error-text">{error}</p></div>
   {/if}
 
@@ -142,6 +149,8 @@
         {/each}
       {/if}
     </section>
+  {:else if tab === "plan"}
+    <PlanTab />
   {:else if !strength}
     <div class="grid two">{#each [0, 1, 2, 3] as i (i)}<div class="skeleton sk-card"></div>{/each}</div>
   {:else}

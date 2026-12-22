@@ -12,7 +12,7 @@ Dieses Dokument ist keine Rechtsberatung.
 | Zugangsdaten | Garmin-API-Schlüssel, Hevy-API-Key, OpenRouter-API-Key | Nutzer | nein |
 | Profil | Geburtsdatum, Geschlecht, Größe, Gewicht, Ziele, Erfahrung, Einschränkungen | Nutzer, Garmin, Hevy | teilweise (Gesundheit) |
 | Gesundheitswerte | Schlaf, HRV, Ruhepuls, Body Battery, Stress, SpO₂, Atmung, VO2max; Tagesverläufe von Puls, HRV, Body Battery und Schritten | Garmin | **ja** |
-| Training | Aktivitäten, Herzfrequenz, Sätze, Gewichte, Wiederholungen | Garmin, Hevy | **ja** |
+| Training | Aktivitäten, Herzfrequenz, Sätze, Gewichte, Wiederholungen; Routinen (ohne Notizen) und Trainingsplan | Garmin, Hevy | **ja** |
 | Coach | Chatverlauf, Tagesbriefings | Nutzer, Mistral | **ja** |
 | KI-Kosten | Anzahl und Kosten der Anfragen pro Tag (bleiben bei „Gesundheitsdaten löschen“ erhalten) | OpenRouter | nein |
 
@@ -24,7 +24,7 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 |---|---|
 | Rechtmäßigkeit und Transparenz | Onboarding erklärt jede Verbindung; „Geteilte Daten“ zeigt den Datenblock für die KI, auch schon vor der Einwilligung. |
 | Zweckbindung | Daten dienen nur der Anzeige und Auswertung für die nutzende Person; keine Weitergabe außer an den gewählten KI-Dienst. |
-| Datenminimierung | Kein GPS, keine Rohdaten-Streams. An den Coach geht ein begrenzter Auszug: Alter (nicht das Geburtsdatum), Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, Erholung), bis zu 12 Einheiten mit Übungsnamen, Gewichten, Wiederholungen, RPE, Distanz und Herzfrequenz, die Trainingsbelastung der letzten 4 Wochen, die sechs besten Kraftwerte der letzten 8 Wochen und die letzten 20 Chatnachrichten. Übungsnamen können selbst vergebene Freitexte aus Hevy sein. Tagesverläufe gehen nie an die KI. Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
+| Datenminimierung | Kein GPS, keine Rohdaten-Streams. An den Coach geht ein begrenzter Auszug: Alter (nicht das Geburtsdatum), Körper- und Trainingsprofil, Tageswerte der letzten 14 Tage (Schlaf, HRV, Ruhepuls, Body Battery, Stress, Schritte, Erholung), bis zu 12 Einheiten mit Übungsnamen, Gewichten, Wiederholungen, RPE, Distanz und Herzfrequenz, die Trainingsbelastung der letzten 4 Wochen, die sechs besten Kraftwerte der letzten 8 Wochen und die letzten 20 Chatnachrichten. Übungsnamen können selbst vergebene Freitexte aus Hevy sein. Der Trainingsplan (Routinennamen, geplante Übungen und Sätze, zuletzt bewegte Gewichte) geht nur mit eigener Freigabe mit; wer schon vor Version 0.3.0 eingewilligt hat, wird einmal danach gefragt. Nach dem Widerruf dieser Freigabe gehen auch frühere Chatnachrichten nicht mehr mit, weil sie den Plan enthalten können. Notizen aus Routinen speichert Forma nicht. Tagesverläufe gehen nie an die KI. Einschränkungen und Verletzungen werden nur mit gesonderter Freigabe geteilt. |
 | Richtigkeit | Manuelle Korrekturen haben Vorrang vor synchronisierten Werten und lassen sich zurücksetzen. |
 | Speicherbegrenzung | Aufbewahrungsfrist einstellbar (1, 2 oder 5 Jahre, oder unbegrenzt; Standard 2 Jahre). Ältere Daten werden automatisch gelöscht. Tagesverläufe bleiben höchstens 365 Tage, auch wenn die Frist länger ist. |
 | Integrität und Vertraulichkeit | AES-256-GCM für Inhalte, Argon2id, gehärteter Container; siehe [SECURITY.md](../SECURITY.md). |
@@ -43,7 +43,7 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 | Empfänger | Zweck | Hinweis |
 |---|---|---|
 | Garmin | Abruf der eigenen Daten über die offizielle Personal API | Daten liegen dort ohnehin; Forma liest nur. Der Schlüssel lässt sich in Garmin Connect jederzeit widerrufen. Ob Garmin-Daten an den optionalen KI-Coach gehen, entscheidet allein die Einwilligung in Forma. |
-| Hevy | Abruf der eigenen Workouts | Nur lesende API-Aufrufe. |
+| Hevy | Abruf der eigenen Workouts und Routinen | Nur lesende API-Aufrufe. |
 | OpenRouter (USA) → Mistral AI (EU) | KI-Coach | Voreingestellt leitet OpenRouter nur an Mistral weiter (`only`, `allow_fallbacks: false`) und nur an Endpunkte mit Zero Data Retention (`zdr`); beides lässt sich in den Einstellungen abschalten, dann können andere Hosting-Anbieter die Daten erhalten bzw. vorübergehend speichern. Eine Trainingsnutzung ist immer ausgeschlossen (`data_collection: deny`). Für OpenRouter als US-Anbieter gelten dessen Bedingungen bzw. das EU-US Data Privacy Framework, soweit zertifiziert. Wer das vermeiden will, nutzt den Coach nicht; alle anderen Funktionen arbeiten vollständig lokal. |
 
 ## Betroffenenrechte
@@ -52,8 +52,8 @@ Es werden **keine** Standortspuren (GPS-Tracks) gespeichert. Es gibt keine Telem
 |---|---|
 | Auskunft, Art. 15 / Datenübertragbarkeit, Art. 20 | *Einstellungen → Datenschutz → Export*: maschinenlesbarer JSON-Export aller gespeicherten personenbezogenen Daten (nach erneuter Passworteingabe). Nicht enthalten sind Passwort-Hash, Tokens und API-Schlüssel. |
 | Berichtigung, Art. 16 | Profil jederzeit änderbar; manuelle Werte überschreiben synchronisierte. |
-| Löschung, Art. 17 | „Gesundheitsdaten löschen“ (Messwerte, Trainings, Coach-Verlauf sowie die gesundheitsbezogenen Profilfelder wie Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Zielgewicht und Einschränkungen; Konto, Verbindungen und Präferenzen bleiben) oder „Alles löschen“ (inklusive Konto und Zugangsdaten, mit Schlüsselrotation). Beides erfordert Passwort und Bestätigungswort. Solange Garmin oder Hevy verbunden sind, lädt der nächste Abgleich Daten erneut; vorher trennen, wenn das nicht gewünscht ist. Nach „Alles löschen“ auch Backups und gesicherte Kopien des Master-Schlüssels löschen. |
-| Widerruf, Art. 7 Abs. 3 | Einwilligung für den Coach jederzeit widerrufbar. |
+| Löschung, Art. 17 | „Gesundheitsdaten löschen“ (Messwerte, Trainings, Routinen, Trainingsplan, Coach-Verlauf sowie die gesundheitsbezogenen Profilfelder wie Gewicht, Körperfett, VO2max, Herzfrequenzwerte, Zielgewicht und Einschränkungen; Konto, Verbindungen und Präferenzen bleiben) oder „Alles löschen“ (inklusive Konto und Zugangsdaten, mit Schlüsselrotation). Beides erfordert Passwort und Bestätigungswort. Solange Garmin oder Hevy verbunden sind, lädt der nächste Abgleich Daten erneut; vorher trennen, wenn das nicht gewünscht ist. Nach „Alles löschen“ auch Backups und gesicherte Kopien des Master-Schlüssels löschen. |
+| Widerruf, Art. 7 Abs. 3 | Einwilligung für den Coach jederzeit widerrufbar, die Freigabe des Trainingsplans auch einzeln. |
 | Einschränkung, Art. 18 / Widerspruch, Art. 21 | Verbindungen lassen sich einzeln trennen; danach werden keine Daten mehr abgerufen (ein gerade laufender Abgleich wird noch beendet). |
 
 Hinweis: Löschen in Forma entfernt die Daten *aus Forma*. Die Daten bei Garmin und Hevy bleiben davon unberührt und werden dort verwaltet.

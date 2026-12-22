@@ -6,6 +6,7 @@ Docs: https://developers.hevy.com – authentication via the ``api-key`` header.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -13,7 +14,9 @@ from typing import Any
 
 import httpx
 
-from .base import IntegrationError, as_list, day_str, integer, num, prune, text
+from .base import IntegrationError, as_dict, as_list, day_str, integer, num, prune, text
+
+log = logging.getLogger(__name__)
 
 BASE_URL = "https://api.hevyapp.com"
 API_KEY_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
@@ -21,6 +24,10 @@ MAX_RESPONSE_BYTES = 4 * 1024 * 1024
 MAX_PAGES = 500  # hard stop against a misbehaving paginator
 
 SET_TYPES = {"normal", "warmup", "dropset", "failure"}
+ROUTINE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+MAX_ROUTINES = 300
+MAX_ROUTINE_EXERCISES = 60
+MAX_ROUTINE_SETS = 50
 
 
 def _ts(value: Any) -> int | None:
@@ -34,6 +41,11 @@ def _ts(value: Any) -> int | None:
         return int(dt.timestamp())
     except (ValueError, OverflowError):
         return None
+
+
+def _routine_id(value: Any) -> str | None:
+    rid = text(value, 65)
+    return rid if rid and ROUTINE_ID_RE.fullmatch(rid) else None
 
 
 def normalize_workout(w: dict[str, Any]) -> tuple[str, int, dict[str, Any]] | None:
@@ -76,11 +88,61 @@ def normalize_workout(w: dict[str, Any]) -> tuple[str, int, dict[str, Any]] | No
     payload = prune(
         {
             "title": text(w.get("title"), 100) or "Workout",
+            "routine_id": _routine_id(w.get("routine_id")),
             "end_ts": end if end and end >= start else None,
             "exercises": exercises,
         }
     )
     return f"hevy:{wid}", start, payload
+
+
+def _planned_set(s: dict[str, Any]) -> dict[str, Any]:
+    kind = text(s.get("type"), 16) or "normal"
+    reps = integer(s.get("reps"), 0, 1000)
+    span = as_dict(s.get("rep_range"))
+    low, high = integer(span.get("start"), 0, 1000), integer(span.get("end"), 0, 1000)
+    low, high = (low if low is not None else high), (high if high is not None else low)
+    if low is None or high is None:
+        low = high = reps
+    return prune(
+        {
+            "type": kind if kind in SET_TYPES else "normal",
+            "weight_kg": num(s.get("weight_kg"), 0, 1000),
+            "reps_min": min(low, high) if low is not None and high is not None else None,
+            "reps_max": max(low, high) if low is not None and high is not None else None,
+            "distance_m": integer(s.get("distance_meters"), 0, 1_000_000),
+            "duration_s": integer(s.get("duration_seconds"), 0, 86_400),
+        }
+    )
+
+
+def normalize_routine(r: dict[str, Any], folders: dict[int, tuple[int, str]]) -> dict[str, Any] | None:
+    """A routine without its notes: they are free text, not needed here, and
+    therefore not even stored."""
+    rid = _routine_id(r.get("id"))
+    if not rid:
+        return None
+    folder_id = integer(r.get("folder_id"), 0, 10**15)
+    exercises = [
+        prune(
+            {
+                "title": text(ex.get("title"), 100) or "Übung",
+                "template_id": text(ex.get("exercise_template_id"), 64),
+                "rest_s": integer(ex.get("rest_seconds"), 0, 86_400),
+                "sets": [_planned_set(s) for s in as_list(ex.get("sets"))[:MAX_ROUTINE_SETS] if isinstance(s, dict)],
+            }
+        )
+        for ex in as_list(r.get("exercises"))[:MAX_ROUTINE_EXERCISES]
+        if isinstance(ex, dict)
+    ]
+    return prune(
+        {
+            "id": rid,
+            "title": text(r.get("title"), 100) or "Routine",
+            "folder": folders[folder_id][1] if folder_id in folders else None,
+            "exercises": exercises,
+        }
+    )
 
 
 def normalize_template(t: dict[str, Any]) -> dict[str, Any] | None:
@@ -178,8 +240,53 @@ class HevyClient:
                 break
             page += 1
 
+    def _paged_complete(self, path: str, key: str, limit: int) -> list[dict[str, Any]] | None:
+        """Every item, or an error – for lists that replace the stored ones, where
+        a missing page must not look like a deletion. None: no such list."""
+        out: list[dict[str, Any]] = []
+        page = 1
+        page_count: int | None = None
+        while len(out) < limit:
+            data = self._get(path, {"page": page, "pageSize": 10})
+            items = data.get(key)
+            if not isinstance(items, list):
+                if page == 1 and not data:
+                    return None  # 404
+                raise IntegrationError("Hevy lieferte eine unvollständige Liste.")
+            out += [x for x in items if isinstance(x, dict)]
+            page_count = integer(data.get("page_count"), 0, 10**15)
+            if page_count is not None and page >= page_count:
+                break
+            if not items or page_count is None:
+                raise IntegrationError("Hevy lieferte eine unvollständige Liste.")
+            page += 1
+            if page > limit:  # pages without a single usable entry
+                raise IntegrationError("Hevy lieferte eine unvollständige Liste.")
+        if len(out) >= limit and page_count is not None and page < page_count:
+            log.warning("Hevy: only the first %d entries of %s are used", limit, key)
+        return out[:limit]
+
     def validate(self) -> None:
         self._get("/v1/workouts/count")
+
+    def routines(self) -> list[dict[str, Any]] | None:
+        """All routines, sorted by folder as in the Hevy app; None if Hevy has no such list."""
+        raw = self._paged_complete("/v1/routines", "routines", MAX_ROUTINES)
+        if raw is None:
+            return None
+        folders: dict[int, tuple[int, str]] = {}
+        if any(r.get("folder_id") is not None for r in raw):
+            for f in self._paged_complete("/v1/routine_folders", "routine_folders", MAX_ROUTINES) or []:
+                fid = integer(f.get("id"), 0, 10**15)
+                if fid is not None:
+                    folders[fid] = (integer(f.get("index"), 0, 10**6) or 0, text(f.get("title"), 60) or "Ordner")
+        out: dict[str, tuple[int, dict[str, Any]]] = {}
+        for r in raw:
+            n = normalize_routine(r, folders)
+            if n:
+                fid = integer(r.get("folder_id"), 0, 10**15)
+                out.setdefault(n["id"], (folders[fid][0] if fid in folders else -1, n))
+        return [n for _, n in sorted(out.values(), key=lambda x: x[0])]
 
     def workouts(self) -> Iterator[tuple[str, int, dict[str, Any]]]:
         for w in self._paged("/v1/workouts", "workouts", 10):

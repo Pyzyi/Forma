@@ -4,8 +4,10 @@
   import { avg, clockTime, hm, longDate, n, zoneColor } from "../lib/format";
   import { link } from "../lib/router.svelte";
   import { HRV_STATUS, LOAD_STATE, ZONE_LABEL, labelOf } from "../lib/labels";
+  import { whenLabel } from "../lib/plan";
   import type { Brief, Dashboard } from "../lib/types";
   import CourseChart from "../lib/components/CourseChart.svelte";
+  import ExerciseList from "../lib/components/ExerciseList.svelte";
   import Icon from "../lib/components/Icon.svelte";
   import Ring from "../lib/components/Ring.svelte";
   import SessionDetail from "../lib/components/SessionDetail.svelte";
@@ -14,16 +16,18 @@
   import Spinner from "../lib/components/Spinner.svelte";
   import SyncButton from "../lib/components/SyncButton.svelte";
 
+  type CoachStatus = { configured: boolean; consent: boolean; ask_plan: boolean };
+
   let data = $state<Dashboard | null>(null);
   let error = $state<string | null>(null);
-  let coach = $state<{ configured: boolean; consent: boolean } | null>(null);
+  let coach = $state<CoachStatus | null>(null);
   let brief = $state<Brief | null>(null);
   let briefBusy = $state(false);
   let selected = $state<string | null>(null);
 
   async function load() {
     try {
-      [data, coach] = await Promise.all([get<Dashboard>("/api/dashboard"), get<{ configured: boolean; consent: boolean }>("/api/coach/status")]);
+      [data, coach] = await Promise.all([get<Dashboard>("/api/dashboard"), get<CoachStatus>("/api/coach/status")]);
       brief = (await get<{ brief: Brief | null }>("/api/coach/brief")).brief;
       error = null;
     } catch (e) {
@@ -70,6 +74,10 @@
   const loadInfo = $derived(LOAD_STATE[data?.load.state ?? "unknown"]);
   const loadPos = $derived(data?.load.ratio ? Math.max(0, Math.min(100, ((data.load.ratio - 0.4) / 1.6) * 100)) : null);
   const stepPct = $derived(data?.steps && data.step_goal ? Math.min(100, (data.steps / data.step_goal) * 100) : null);
+
+  const plan = $derived(data?.training_plan ?? null);
+  const nextUp = $derived(plan?.planned ? plan.upcoming[0] : undefined);
+  const MAX_EXERCISES = 6;
 
   const COMP = [
     { key: "hrv", label: "HRV", color: "var(--c-hrv)" },
@@ -164,6 +172,9 @@
           {#if brief.content.focus.length}
             <ul class="focus">{#each brief.content.focus as f, i (i)}<li class="small">{f}</li>{/each}</ul>
           {/if}
+          {#if coach?.ask_plan}
+            <p class="tiny faint">Der Coach kennt deinen Trainingsplan noch nicht. <a class="inline" href="/coach" {@attach link}>Freigabe ansehen</a></p>
+          {/if}
         {:else if coach?.configured && coach.consent}
           <div class="brief-empty">
             <p class="muted small">Dein Coach analysiert Erholung, Belastung und letzte Einheiten und gibt dir eine klare Empfehlung für heute.</p>
@@ -192,6 +203,27 @@
         <p class="small muted">Puls, Body Battery, Schritte und Schlaf auf einer Zeitachse. Der Verlauf von heute erscheint nach der nächsten Synchronisation.</p>
       {/if}
     </a>
+
+    {#if plan}
+      <section class="card tappable next" aria-label="Nächstes Training">
+        <div class="card-head">
+          <span class="row"><span class="tile-ico" style:color="var(--c-activity)"><Icon name="training" size={16} /></span><span class="title">Nächstes Training</span></span>
+          <a class="row small muted stretch" href="/training?tab=plan" {@attach link}>{plan.planned ? "Zum Plan" : "Plan anlegen"}<Icon name="chevronRight" size={15} /></a>
+        </div>
+        {#if plan.planned && nextUp}
+          <p class="next-title">{nextUp.title}<span class="pill">{whenLabel(nextUp.date, app.clock)}</span></p>
+          {#if plan.done_today.length}<p class="small done"><Icon name="check" size={14} /> Heute erledigt: {plan.done_today.join(", ")}</p>
+          {:else if plan.rest_today}<p class="small muted">Heute ist laut Plan Ruhetag.</p>{/if}
+          {#if plan.missing}<p class="small muted">Eine Routine deines Plans gibt es in Hevy nicht mehr. Bitte passe den Plan an.</p>{/if}
+          <ExerciseList exercises={nextUp.exercises.slice(0, MAX_EXERCISES)} />
+          {#if nextUp.exercises.length > MAX_EXERCISES}<p class="tiny faint">und {nextUp.exercises.length - MAX_EXERCISES} weitere</p>{/if}
+        {:else if plan.planned}
+          <p class="small muted">Die Routinen deines Plans gibt es in Hevy nicht mehr. Wähle neue aus.</p>
+        {:else}
+          <p class="small muted">Deine Routinen aus Hevy sind da. Lege fest, wann du was trainierst, dann siehst du hier die nächste Einheit mit deinen letzten Gewichten.</p>
+        {/if}
+      </section>
+    {/if}
 
     <div class="grid tiles">
       <a class="card tile" href="/metric?m=sleep" {@attach link}>
@@ -291,6 +323,32 @@
 <SessionDetail bind:id={selected} />
 
 <style>
+  .next {
+    margin-bottom: var(--s-4);
+  }
+  .next .card-head {
+    margin-bottom: 8px;
+  }
+  .next-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 10px;
+    font-size: 20px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+    overflow-wrap: anywhere;
+  }
+  .next .done {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: var(--text-2);
+  }
+  .inline {
+    color: var(--text-2);
+    text-decoration: underline;
+  }
   .stale {
     margin: 0 0 var(--s-4);
     color: var(--c-fair);

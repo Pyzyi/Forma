@@ -135,6 +135,19 @@ MIGRATIONS: list[str] = [
         PRIMARY KEY (day, kind)
     );
     """,
+    # 4: training routines from Hevy and the plan built from them (one row).
+    """
+    CREATE TABLE routines (
+        id          TEXT    PRIMARY KEY,
+        position    INTEGER NOT NULL,
+        payload_enc BLOB    NOT NULL
+    );
+    CREATE TABLE training_plan (
+        id          INTEGER PRIMARY KEY CHECK (id = 1),
+        payload_enc BLOB    NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
+    """,
 ]
 
 
