@@ -272,7 +272,7 @@
       right: 0;
       bottom: 0;
       padding: 8px 6px calc(8px + env(safe-area-inset-bottom));
-      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      background: color-mix(in srgb, var(--bg) 94%, transparent);
       backdrop-filter: blur(20px) saturate(1.4);
       border-top: 1px solid var(--line);
       z-index: 50;
